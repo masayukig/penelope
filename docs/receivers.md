@@ -78,6 +78,7 @@ GitHub の webhook も受けるなら、前の形から引き継いだ URL `/v1/
 | --- | --- | --- |
 | `alertmanager` | webhook | 下の「Alertmanager のプラグイン」 |
 | `github` | webhook | 下の「GitHub のプラグイン」 |
+| `signal` | 接続 | [signal.md](signal.md) |
 | `slack` | 接続 | 下の「Slack のプラグイン」 |
 | `house` | 接続 | 下の「家のプラグイン」 |
 
