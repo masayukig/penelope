@@ -58,6 +58,11 @@ function withAwayIvy(house: FakeHouse, availability: Partial<Omit<HouseDirectAva
 
 const ivyDirect = () => screen.getByRole("link", { name: "Ivy との1対1を開く" });
 
+function pointerClick(target: HTMLElement) {
+  fireEvent.pointerDown(target);
+  fireEvent.click(target);
+}
+
 describe("the house's screen", () => {
   it("lists the owner's devices and leaves the other device when one is revoked", async () => {
     const house = new FakeHouse();
@@ -155,6 +160,78 @@ describe("the house's screen", () => {
     visibility = "visible";
     await act(async () => fireEvent(document, new Event("visibilitychange")));
     assert.deepEqual(house.reads, [{ path: "/api/dms/ivy/read", through: reply.id }]);
+  });
+
+  it("reports a direct conversation only while visible and focused and clears it on blur", async () => {
+    viewport(390);
+    let visibility: DocumentVisibilityState = "hidden";
+    mock.getter(document, "visibilityState", () => visibility);
+    focused = true;
+    const house = new FakeHouse();
+    house.house = withAwayIvy(house);
+    await open(house);
+    await act(async () => pointerClick(ivyDirect()));
+    assert.deepEqual(house.views, []);
+
+    visibility = "visible";
+    await act(async () => fireEvent(document, new Event("visibilitychange")));
+    assert.deepEqual(house.views, [{ connection: "c-1", conversation: { kind: "dm", agent_id: "ivy" } }]);
+
+    focused = false;
+    await act(async () => fireEvent.blur(window));
+    assert.deepEqual(house.views.at(-1), { connection: "c-1", conversation: null });
+  });
+
+  it("clears an idle conversation after two minutes and reports it again on the next input", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+    viewport(390);
+    focused = true;
+    mock.getter(document, "visibilityState", () => "visible");
+    const house = await open();
+    await act(async () => pointerClick(screen.getByRole("button", { name: "Livingの会話を開く" })));
+    const shown = { connection: "c-1", conversation: { kind: "room", room_id: "living" } };
+    assert.deepEqual(house.views.at(-1), shown);
+
+    await act(async () => t.mock.timers.tick(5_000));
+    fireEvent.keyDown(window, { key: "Tab" });
+    await act(async () => t.mock.timers.tick(119_999));
+    assert.deepEqual(house.views.at(-1), shown);
+    await act(async () => t.mock.timers.tick(1));
+    assert.deepEqual(house.views.at(-1), { connection: "c-1", conversation: null });
+
+    const reports = house.views.length;
+    await act(async () => t.mock.timers.tick(15_000));
+    assert.equal(house.views.length, reports);
+    await act(async () => fireEvent.wheel(window));
+    assert.deepEqual(house.views.at(-1), shown);
+  });
+
+  it("does not clear a conversation until the earlier foreground report has settled", async () => {
+    viewport(390);
+    focused = true;
+    mock.getter(document, "visibilityState", () => "visible");
+    const house = await open();
+    const first = house.hold("view");
+    await act(async () => pointerClick(screen.getByRole("button", { name: "Livingの会話を開く" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "間取りに戻る" })));
+    assert.deepEqual(house.views, [{ connection: "c-1", conversation: { kind: "room", room_id: "living" } }]);
+    await act(async () => first.give());
+    assert.deepEqual(house.views.at(-1), { connection: "c-1", conversation: null });
+  });
+
+  it("sends the current conversation again on a new connection and clears it when closed", async () => {
+    viewport(390);
+    focused = true;
+    mock.getter(document, "visibilityState", () => "visible");
+    const house = await open();
+    await act(async () => pointerClick(screen.getByRole("button", { name: "Livingの会話を開く" })));
+    await act(async () => { house.drop(); house.ready(); });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "間取りに戻る" })));
+    assert.deepEqual(house.views, [
+      { connection: "c-1", conversation: { kind: "room", room_id: "living" } },
+      { connection: "c-2", conversation: { kind: "room", room_id: "living" } },
+      { connection: "c-2", conversation: null },
+    ]);
   });
 
   it("does not mark a room through the newest page until the reconnect gap is filled", async () => {
