@@ -195,6 +195,7 @@ export function House({ session, snapshot, house }: { session: Session; snapshot
       onEnter={enter}
       onOpenTalk={openTalk}
       onDirect={openDirect}
+      deviceApi={session}
       onLogout={() => void session.logout()}
     />
   );
