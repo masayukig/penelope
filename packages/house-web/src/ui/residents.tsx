@@ -2,14 +2,18 @@ import { Avatar } from "@astryxdesign/core/Avatar";
 import { Icon } from "@astryxdesign/core/Icon";
 import type { MouseEvent } from "react";
 
-import type { HouseActor, HouseExpression, HousePersonOccupant, HousePersonView, HousePublicIdentity } from "@penelope/contract";
+import type { HouseActor, HouseAwayResident, HouseExpression, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
 
 import { ExternalIcon, MoonIcon, WarningIcon } from "./icons.tsx";
 import { hashOf } from "./route.ts";
 import { UnreadBadge } from "./UnreadBadge.tsx";
 import { activityLabel, timeOf, withUnread, words } from "./words.ts";
 
-export type Shown = HousePersonOccupant | HousePublicIdentity;
+export type Shown = HousePersonOccupant | HouseAwayResident;
+type AvatarResident = Shown | HousePersonIdentity;
+export type ProfileOpener = (resident: Shown, face: HTMLButtonElement) => void;
+
+type ProfileTrigger = { onProfile?: ProfileOpener | undefined };
 
 export function residentsOf(house: HousePersonView): ReadonlyMap<string, Shown> {
   const all: Shown[] = [...house.rooms.flatMap(({ occupants }) => occupants), ...house.away];
@@ -18,37 +22,39 @@ export function residentsOf(house: HousePersonView): ReadonlyMap<string, Shown> 
 
 /** One who spoke may no longer be a resident: the record still gives the name. */
 export function speakerOf(residents: ReadonlyMap<string, Shown>, actor: HouseActor): Shown {
-  return residents.get(keyOf(actor)) ?? (actor.kind === "agent" ? { ...actor, kind: "agent" } : { ...actor, kind: "person" });
+  return residents.get(keyOf(actor)) ?? (actor.kind === "agent" ? { ...actor, kind: "agent" } : { ...actor, kind: "person", connected: false });
 }
 
 export const keyOf = ({ kind, id }: Pick<HouseActor, "kind" | "id">) => `${kind}:${id}`;
 
-function statusOf(resident: Shown) {
-  return resident.kind === "agent" && "status" in resident ? resident.status : undefined;
+function statusOf(resident: AvatarResident) {
+  return resident.kind === "agent" ? resident.status : undefined;
 }
 
 /** Falling asleep and asleep are one to the screen: what is said reaches neither (ADR-0075, 5). */
-export function isAsleep(resident: Shown): boolean {
+export function isAsleep(resident: AvatarResident): boolean {
   const status = statusOf(resident);
   return status != null && status.sleep.state !== "awake";
 }
 
-function isDown(resident: Shown): boolean {
+function isDown(resident: AvatarResident): boolean {
   return resident.kind === "agent" && "connected" in resident && !resident.connected;
 }
 
-export type AvatarSize = 24 | 32 | 36 | 40;
+export type AvatarSize = 24 | 32 | 36 | 40 | 96;
 
 /**
  * `plain` draws the picture as it is, for the conversation. Elsewhere a
  * sleeper has a moon over the same picture and one the house does not hear
  * from is faded. `named` is for where no name stands beside the picture.
  */
-export function avatarOf(resident: Shown, expression: HouseExpression = "neutral"): string | undefined {
+export function avatarOf(resident: AvatarResident, expression: HouseExpression = "neutral"): string | undefined {
   return (resident.kind === "agent" ? resident.avatar_urls?.[expression] ?? resident.avatar_urls?.neutral : undefined) ?? resident.avatar_url;
 }
 
-export function ResidentAvatar({ resident, size, expression, plain = false, named = false }: { resident: Shown; size: AvatarSize; expression?: HouseExpression | undefined; plain?: boolean; named?: boolean }) {
+type AvatarProps = { resident: AvatarResident; size: AvatarSize; expression?: HouseExpression | undefined; plain?: boolean; named?: boolean };
+
+export function ResidentAvatar({ resident, size, expression, plain = false, named = false }: AvatarProps) {
   const asleep = !plain && isAsleep(resident);
   const src = avatarOf(resident, expression);
   return (
@@ -70,6 +76,16 @@ export function ResidentAvatar({ resident, size, expression, plain = false, name
   );
 }
 
+export function ProfileFace({ onProfile, ...avatar }: AvatarProps & { resident: Shown } & ProfileTrigger) {
+  if (!onProfile) return <ResidentAvatar {...avatar} />;
+  const { resident } = avatar;
+  return (
+    <button type="button" className="profile-face" aria-label={words.openProfile(resident.name)} onClick={(event) => onProfile(resident, event.currentTarget)}>
+      <span aria-hidden><ResidentAvatar {...avatar} named={false} /></span>
+    </button>
+  );
+}
+
 function personalPage(value: string | undefined): string | undefined {
   if (!value) return undefined;
   try {
@@ -84,14 +100,14 @@ type DirectOpener = (event: MouseEvent<HTMLAnchorElement>, agent: string) => voi
 
 type DirectLinkProps = { onDirect?: DirectOpener | undefined; directUnread?: number | undefined };
 
-function ResidentLinks({ resident, onDirect, directUnread = 0 }: { resident: Shown } & DirectLinkProps) {
+export function ResidentLinks({ resident, onDirect, directUnread = 0, profile = false }: { resident: Shown; profile?: boolean } & DirectLinkProps) {
   if (resident.kind !== "agent") return null;
   const personal = personalPage(resident.personal_url);
   if (!personal && !onDirect) return null;
   return (
     <div className="resident-links">
       {onDirect ? (
-        <a className="resident-link" href={hashOf({ at: "dm", agent: resident.id })} aria-label={withUnread(words.directWith(resident.name), directUnread)} onClick={(event) => onDirect(event, resident.id)}>
+        <a className="resident-link" href={hashOf({ at: "dm", agent: resident.id })} aria-label={withUnread(profile ? words.direct : words.directWith(resident.name), directUnread)} onClick={(event) => onDirect(event, resident.id)}>
           {words.direct}
           <UnreadBadge count={directUnread} />
         </a>
@@ -102,26 +118,29 @@ function ResidentLinks({ resident, onDirect, directUnread = 0 }: { resident: Sho
             {words.personal}
             <ExternalIcon width={12} height={12} aria-hidden />
           </a>
-          <a className="resident-link" href={`${personal}#/record`} target="_blank" rel="noreferrer" aria-label={words.activityRecordOf(resident.name)}>
-            {words.activityRecord}
-            <ExternalIcon width={12} height={12} aria-hidden />
-          </a>
+          {profile ? null : (
+            <a className="resident-link" href={`${personal}#/record`} target="_blank" rel="noreferrer" aria-label={words.activityRecordOf(resident.name)}>
+              {words.activityRecord}
+              <ExternalIcon width={12} height={12} aria-hidden />
+            </a>
+          )}
         </>
       ) : null}
     </div>
   );
 }
 
-function StateLine({ resident, self }: { resident: HousePersonOccupant; self: boolean }) {
-  if (!resident.connected) {
+export function StateLine({ resident, self, separateActivity = false, disconnectedLabel = words.disconnected }: { resident: Shown; self: boolean; separateActivity?: boolean; disconnectedLabel?: string | undefined }) {
+  const status = statusOf(resident);
+  const connected = "connected" in resident ? resident.connected : status != null;
+  if (!connected) {
     return (
       <div className="resident-state resident-state-down">
         <Icon icon={WarningIcon} size="xsm" color="inherit" />
-        {words.disconnected}
+        {disconnectedLabel}
       </div>
     );
   }
-  const status = statusOf(resident);
   if (status != null && status.sleep.state !== "awake") {
     return (
       <div className="resident-state resident-state-asleep">
@@ -133,16 +152,31 @@ function StateLine({ resident, self }: { resident: HousePersonOccupant; self: bo
   return (
     <div className="resident-state">
       <span className="resident-dot" aria-hidden />
-      {resident.kind === "agent" ? activityLabel(status?.activity) ?? words.awake : self ? words.thisScreen : words.screenOpen}
+      {resident.kind === "agent" ? (!separateActivity ? activityLabel(status?.activity) : undefined) ?? words.awake : self ? words.thisScreen : words.screenOpen}
     </div>
   );
 }
 
-export function ResidentCard({ resident, self, ...direct }: { resident: HousePersonOccupant; self: boolean } & DirectLinkProps) {
+export function ResidentDetails({ resident }: { resident: Shown }) {
   const status = statusOf(resident);
+  if (!status) return null;
+  const sleepiness = Math.round(status.sleepiness);
+  return (
+    <>
+      {status.mood ? <div className="resident-mood">「{status.mood}」</div> : null}
+      <div className="resident-sleepiness" role="img" aria-label={words.sleepinessOf(sleepiness)}>
+        <span>{words.sleepiness}</span>
+        <span className="resident-bar"><span style={{ width: `${Math.min(100, Math.max(0, status.sleepiness))}%` }} /></span>
+        <span className="resident-number">{sleepiness}</span>
+      </div>
+    </>
+  );
+}
+
+export function ResidentCard({ resident, self, onProfile, ...direct }: { resident: HousePersonOccupant; self: boolean } & DirectLinkProps & ProfileTrigger) {
   return (
     <li className="resident">
-      <ResidentAvatar resident={resident} size={40} />
+      <ProfileFace resident={resident} size={40} onProfile={onProfile} />
       <div className="resident-body">
         <div className="resident-name">
           <span className="resident-name-text" translate="no">
@@ -151,26 +185,17 @@ export function ResidentCard({ resident, self, ...direct }: { resident: HousePer
           {self ? <span className="resident-self">{words.self}</span> : null}
         </div>
         <StateLine resident={resident} self={self} />
-        {status?.mood ? <div className="resident-mood">「{status.mood}」</div> : null}
-        {status ? (
-          <div className="resident-sleepiness" role="img" aria-label={words.sleepinessOf(Math.round(status.sleepiness))}>
-            <span>{words.sleepiness}</span>
-            <span className="resident-bar">
-              <span style={{ width: `${Math.min(100, Math.max(0, status.sleepiness))}%` }} />
-            </span>
-            <span className="resident-number">{Math.round(status.sleepiness)}</span>
-          </div>
-        ) : null}
+        <ResidentDetails resident={resident} />
         <ResidentLinks resident={resident} {...direct} />
       </div>
     </li>
   );
 }
 
-export function AwayResident({ resident, self, ...direct }: { resident: HousePublicIdentity; self: boolean } & DirectLinkProps) {
+export function AwayResident({ resident, self, onProfile, ...direct }: { resident: HouseAwayResident; self: boolean } & DirectLinkProps & ProfileTrigger) {
   return (
     <li className="resident resident-away">
-      <ResidentAvatar resident={resident} size={40} />
+      <ProfileFace resident={resident} size={40} plain onProfile={onProfile} />
       <div className="resident-body">
         <div className="resident-name">
           <span className="resident-name-text" translate="no">
@@ -184,11 +209,11 @@ export function AwayResident({ resident, self, ...direct }: { resident: HousePub
   );
 }
 
-export function ResidentStack({ residents, size, max }: { residents: readonly HousePersonOccupant[]; size: AvatarSize; max?: number }) {
+export function ResidentStack({ residents, size, max, onProfile }: { residents: readonly HousePersonOccupant[]; size: AvatarSize; max?: number } & ProfileTrigger) {
   return (
-    <span className="resident-stack">
+    <span className={`resident-stack${onProfile ? " resident-stack-actions" : ""}`}>
       {residents.slice(0, max).map((resident) => (
-        <ResidentAvatar key={keyOf(resident)} resident={resident} size={size} named />
+        <ProfileFace key={keyOf(resident)} resident={resident} size={size} named onProfile={onProfile} />
       ))}
     </span>
   );
