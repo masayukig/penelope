@@ -23,8 +23,8 @@ const challenge = createHash("sha256").update(verifier).digest("base64url");
 const check: SenderCheck = {
   name: "test",
   precedence: 0,
-  carries: (headers) => headers["x-test-agent"] === "fern",
-  async check() { return { kind: "subject", subject: "system:serviceaccount:example:fern" }; },
+  carries: (headers) => headers["x-test-agent"] === "fern" || headers["x-test-agent"] === "ivy",
+  async check(headers) { return { kind: "subject", subject: `system:serviceaccount:example:${headers["x-test-agent"]}` }; },
 };
 
 function databaseFile(t: TestContext): string {
@@ -89,8 +89,8 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
     const cookie = session.split(";", 1)[0]!;
     return { ...asPerson({ cookie }), cookie };
   }
-  async function appCode() {
-    const result = await login("lee", { app: true });
+  async function appCode(loginName = "lee") {
+    const result = await login(loginName, { app: true });
     assert.equal(result.status, 302);
     assert.equal(result.headers.get("set-cookie"), null);
     const url = new URL(result.headers.get("location")!);
@@ -101,8 +101,8 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
   }
   const exchange = (code: string, proof = verifier, device_name = "Lee’s iPhone") =>
     request("/auth/app/token", {}, "POST", { code, code_verifier: proof, device_name });
-  async function signInApp(name?: string) {
-    const result = await exchange(await appCode(), verifier, name);
+  async function signInApp(name?: string, loginName?: string) {
+    const result = await exchange(await appCode(loginName), verifier, name);
     assert.equal(result.status, 200);
     const { token } = await result.json() as { token: string };
     const headers = { authorization: `Bearer ${token}` };
@@ -716,7 +716,7 @@ test("an upload while the owner is in a room does not leave a fix", async (t) =>
   assert.deepEqual((await phone.view()).location_sharing?.outing, { location: null, companions: [] });
 });
 
-test("a fix from before the last departure stays stale across a restart", async (t) => {
+test("the two-minute grace period for a fix before departure survives a restart", async (t) => {
   const db = databaseFile(t);
   const first = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
   const phone = await first.signInApp();
@@ -729,11 +729,11 @@ test("a fix from before the last departure stays stale across a restart", async 
 
   const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
   house.advance(2_000);
-  const earlier = await house.request(locationPath, phone.headers, "PUT", fix);
+  const earlier = await house.request(locationPath, phone.headers, "PUT", { ...fix, measured_at: "2026-11-27T09:58:00.999Z" });
   assert.equal(earlier.status, 200);
   assert.deepEqual(await earlier.json(), { kind: "stale" });
-  const atDeparture = await house.request(locationPath, phone.headers, "PUT", { ...fix, measured_at: "2026-11-27T10:00:01Z" });
-  assert.deepEqual(await atDeparture.json(), { kind: "stored" });
+  const atBoundary = await house.request(locationPath, phone.headers, "PUT", { ...fix, measured_at: "2026-11-27T09:58:01Z" });
+  assert.deepEqual(await atBoundary.json(), { kind: "stored" });
 });
 
 test("a measurement exactly 24 hours old is stale on arrival", async (t) => {
@@ -762,7 +762,8 @@ test("an upload with invalid location fields is rejected", async (t) => {
   const phone = await house.signInApp();
   await phone.call(senderPath, "PUT");
   for (const invalid of [
-    { place: " " }, { place: "a\u2028b" }, { place: "😀".repeat(65) }, { latitude: 91 }, { longitude: -181 }, { accuracy_m: -1 },
+    { place: " " }, { place: "a\u2028b" }, { place: "\tHarbor" }, { place: "Harbor\u202e" },
+    { place: "😀".repeat(65) }, { latitude: 91 }, { longitude: -181 }, { accuracy_m: -1 },
     { measured_at: "2026-11-27" }, { measured_at: "2026-02-30T10:00:00Z" },
   ]) {
     const result = await phone.call(locationPath, "PUT", undefined, { ...fix, ...invalid });
@@ -842,6 +843,202 @@ test("startup clears a fix that expired while the house was down", async (t) => 
   const { location_sharing } = await view.json() as HousePersonView;
   assert.equal(location_sharing?.is_sender, true);
   assert.deepEqual(location_sharing?.outing, { location: null, companions: [] });
+});
+
+test("locate returns the fix to the owner's agent and records the request for the owner", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  const located = await house.agent("/locate", "POST");
+  assert.equal(located.status, 200);
+  assert.equal(located.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await located.json(), { latitude: 35, longitude: 139, accuracy_m: 25, measured_at: measured });
+  assert.deepEqual(await (await phone.call("/api/location/reads")).json(), {
+    reads: [{ agent: { id: "fern", name: "Fern", kind: "agent" }, requested_at: measured }],
+  });
+});
+
+test("locate does not disclose someone else's location or create a read record", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "sam" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  const located = await house.request("/v1/agent/locate", { "x-test-agent": "ivy" }, "POST", { owner: "lee" });
+  assert.equal(located.status, 404);
+  assert.deepEqual(await located.json(), { error: "location-unavailable" });
+  assert.deepEqual(await (await phone.call("/api/location/reads")).json(), { reads: [] });
+});
+
+test("locate withholds coordinates when the audit write fails", async (t) => {
+  const db = databaseFile(t);
+  const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  using sqlite = new DatabaseSync(db);
+  sqlite.exec("CREATE TRIGGER fail_read BEFORE INSERT ON location_reads BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END");
+  const located = await house.agent("/locate", "POST");
+  assert.equal(located.status, 500);
+  assert.deepEqual(await located.json(), { error: "house request failed" });
+});
+
+test("locate does not return an expired fix, even before the next cleanup", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  house.advance(24 * 60 * 60_000);
+  const located = await house.agent("/locate", "POST");
+  assert.equal(located.status, 404);
+  assert.deepEqual(await located.json(), { error: "location-unavailable" });
+});
+
+test("an agent's house view omits owner_outing when there is no sender", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const view = await (await house.agent("/house")).json() as HouseView;
+  assert.equal(view.owner, "lee");
+  assert.equal(view.owner_outing, undefined);
+});
+
+test("an agent's house view shows an unknown location when the sender has no fix", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  assert.equal((await phone.call(senderPath, "PUT")).status, 200);
+  const view = await (await house.agent("/house")).json() as HouseView;
+  assert.deepEqual(view.owner_outing, { location: null, companions: [] });
+});
+
+test("agent house views show the owner's place and time without coordinates", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+  const view = await (await house.agent("/house")).json() as HouseView;
+  const synced = (await conversationSync(house)).house;
+  for (const floor of [view, synced]) {
+    assert.deepEqual(floor.owner_outing, { location: { place: "Harbor", measured_at: measured }, companions: [] });
+    assert.doesNotMatch(JSON.stringify(floor), /latitude|longitude|accuracy_m/);
+  }
+});
+
+test("an agent's house view does not reveal another owner's location", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "sam" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+  const otherPhone = await house.signInApp("Sam’s iPhone", "sam");
+  assert.equal((await otherPhone.call(senderPath, "PUT")).status, 200);
+  const response = await house.request("/v1/agent/house", { "x-test-agent": "ivy" });
+  assert.equal(response.status, 200);
+  const view = await response.json() as HouseView;
+  assert.deepEqual(view.owner_outing, { location: null, companions: [] });
+  assert.doesNotMatch(JSON.stringify(view), /Harbor|latitude|longitude|accuracy_m/);
+});
+
+test("location sync never returns another owner's deliveries", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "sam" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  assert.equal((await conversationSync(house)).location_pending?.length, 1);
+  const ivy = await (await house.request("/v1/agent/sync", { "x-test-agent": "ivy" }, "POST", { protocol: 2, status: awake })).json();
+  assert.equal(ivy.location_pending, undefined);
+});
+
+test("location sync reports place changes but not new fixes for the same place", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  house.advance(1_000);
+  await phone.call(locationPath, "PUT", undefined, { ...fix, latitude: 36, measured_at: "2026-11-27T10:00:01Z" });
+  house.advance(1_000);
+  await phone.call(locationPath, "PUT", undefined, { ...fix, place: "Pier", measured_at: "2026-11-27T10:00:02Z" });
+  const { location_pending } = await conversationSync(house);
+  assert.equal(location_pending?.length, 2);
+  const [first, second] = location_pending!;
+  assert.match(first!.event.id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(first, {
+    owner: true, stream: "dm.location.lee", delivery: "batch",
+    event: { id: first!.event.id, occurred_at: measured, kind: "location", actor: { id: "lee", name: "Lee at home", kind: "person" },
+      location: { place: "Harbor", measured_at: measured } },
+  });
+  assert.equal(second?.event.location.place, "Pier");
+});
+
+test("location deliveries fill only the slots left by conversation deliveries in the 50-item sync window", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  await conversationSync(house);
+  const phone = await house.signInApp();
+  const { ready } = await phone.stream();
+  await phone.call(senderPath, "PUT");
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+  house.advance(1_000);
+  const moved = await phone.call(locationPath, "PUT", undefined, { ...fix, place: "Pier", measured_at: "2026-11-27T10:00:01Z" });
+  assert.deepEqual(await moved.json(), { kind: "stored" });
+
+  const messages: string[] = [];
+  for (let i = 0; i < 49; i++) {
+    const sent = await phone.call(`${directPath}/say`, "POST", ready.connection, { text: `Message ${i + 1}` });
+    assert.equal(sent.status, 200);
+    messages.push((await sent.json() as HouseSpeechResult).id);
+  }
+  const { pending, location_pending } = await conversationSync(house);
+  assert.deepEqual(pending.map(({ event }) => event.id), messages);
+  assert.deepEqual(location_pending?.map(({ event }) => event.location.place), ["Harbor"]);
+});
+
+test("only the intended recipient's ack clears a location delivery", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  const { location_pending } = await conversationSync(house);
+  const id = location_pending?.[0]?.event.id;
+  assert.ok(id);
+  const ivy = await (await house.request("/v1/agent/sync", { "x-test-agent": "ivy" }, "POST", {
+    protocol: 2, status: awake, ack: [id],
+  })).json() as HouseConversationSyncResult;
+  assert.equal(ivy.location_pending?.length, 1);
+  assert.notEqual(ivy.location_pending?.[0]?.event.id, id);
+  assert.deepEqual((await conversationSync(house)).location_pending, location_pending);
+  assert.equal((await conversationSync(house, awake, [id])).location_pending, undefined);
+});
+
+test("an owner's entry cancels unacknowledged location deliveries", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  assert.equal((await conversationSync(house)).location_pending?.length, 1);
+  const stream = await phone.stream();
+  assert.equal((await stream.enter("living")).status, 200);
+  assert.equal((await conversationSync(house)).location_pending, undefined);
+});
+
+for (const [label, path] of [["turning off sharing", senderPath], ["revoking the sender's credential", "/api/app/devices/current"]] as const) {
+  test(`${label} cancels unacknowledged location deliveries`, async (t) => {
+    const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+    const phone = await house.signInApp();
+    await phone.call(senderPath, "PUT");
+    await phone.call(locationPath, "PUT", undefined, fix);
+    assert.equal((await conversationSync(house)).location_pending?.length, 1);
+    assert.equal((await phone.call(path, "DELETE")).status, 204);
+    assert.equal((await conversationSync(house)).location_pending, undefined);
+  });
+}
+
+test("a new fix does not extend the delivery deadline of an older location event", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  await phone.call(locationPath, "PUT", undefined, fix);
+  house.advance(1_000);
+  await phone.call(locationPath, "PUT", undefined, { ...fix, place: "Pier", measured_at: "2026-11-27T10:00:01Z" });
+  assert.equal((await conversationSync(house)).location_pending?.length, 2);
+  house.advance(24 * 60 * 60_000 - 1_000);
+  assert.deepEqual((await conversationSync(house)).location_pending?.map(({ event }) => event.location.place), ["Pier"]);
 });
 
 test("coordinate read history returns only the signed-in person's records", async (t) => {
