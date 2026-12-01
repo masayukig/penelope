@@ -1,7 +1,10 @@
 // Bare HTTP and HTTPS addresses become links that open in a new tab.
 // Surrounding punctuation and closing brackets are not part of the link.
+// Slack-style shortcodes (`:coffee:`) become their emoji.
 import { Markdown, type MarkdownComponents, type MarkdownInlinePlugin } from "@astryxdesign/core/Markdown";
 import { createContext, type ReactNode, useContext } from "react";
+
+import { EMOJI } from "./emoji-names.ts";
 
 /** A candidate: http or https, not inside a word, and the characters an address may use after it. */
 const ADDRESS = /(?<![A-Za-z0-9])https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g;
@@ -89,6 +92,24 @@ const bareAddresses: MarkdownInlinePlugin[] = [{
   },
 }];
 
+/** A Slack-style shortcode such as `:coffee:`, not stuck to a word or a number on either side (so not `12:30:45`). */
+const SHORTCODE = /(?<![A-Za-z0-9]):([a-z0-9_+-]+):(?![A-Za-z0-9])/g;
+
+/** The emoji a shortcode's name stands for, or undefined when it names none. */
+export function emojiOf(name: string): string | undefined {
+  return Object.hasOwn(EMOJI, name) ? EMOJI[name] : undefined;
+}
+
+// Markdown runs these on prose only, so a shortcode in code stays as it is written.
+const inlinePlugins: MarkdownInlinePlugin[] = [
+  ...bareAddresses,
+  {
+    pattern: SHORTCODE,
+    getEndIndex: (_text, match) => emojiOf(match[1]!) !== undefined && match.index! + match[0].length,
+    render: (match) => emojiOf(match[1]!),
+  },
+];
+
 const components: MarkdownComponents = {
   link: ({ href, children }) => <InLink.Provider value><WebLink href={href}>{children}</WebLink></InLink.Provider>,
   image: ({ alt }) => <span>{alt}</span>,
@@ -96,7 +117,7 @@ const components: MarkdownComponents = {
 
 export function TextMarkdown({ children }: { children: string }) {
   return (
-    <Markdown className="conversation-markdown" density="compact" headingLevelStart={3} inlinePlugins={bareAddresses} components={components}>
+    <Markdown className="conversation-markdown" density="compact" headingLevelStart={3} inlinePlugins={inlinePlugins} components={components}>
       {children}
     </Markdown>
   );
