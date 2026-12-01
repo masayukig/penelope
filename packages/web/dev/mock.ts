@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join } from "node:path";
+import { json as readJson } from "node:stream/consumers";
 
 import { modelRef } from "@penelope/contract";
 import type {
@@ -120,6 +121,20 @@ export async function handle(request: IncomingMessage, response: ServerResponse,
     return true;
   }
   if (method === "GET" && path === "/api/status") return (json(200, w.status ?? { sleep: { state: "awake" }, sleepiness: 0, awake_seconds: 0, mood: null }), true);
+  if (method === "POST" && path === "/api/wake") {
+    const body = await readJson(request).catch(() => undefined) as { wake_at?: string } | null | undefined;
+    const wakeAt = Date.parse(body?.wake_at ?? "");
+    if (!Number.isFinite(wakeAt)) return (json(400, { error: "wake_at must be an RFC 3339 time" }), true);
+    if (w.status?.sleep.state !== "asleep" || Date.parse(w.status.sleep.wake_at) !== wakeAt) {
+      return (json(409, { error: "the agent is not asleep with the requested wake time" }), true);
+    }
+    w.status = { sleep: { state: "awake" }, sleepiness: 0, awake_seconds: 0, mood: w.status.mood };
+    w.record.push({
+      id: "t-owner-wake", kind: "turn", at: new Date().toISOString(), agent: "main", result: "done",
+      triggers: [{ seq: 1, source: "wake", summary: "woken by the owner", woken_by: "owner" }], trigger_count: 1, tools: 0, replies: 0,
+    });
+    return (json(200, w.status), true);
+  }
   if (method === "GET" && path === "/api/agents") return (json(200, { agents: w.agents ?? [] }), true);
   if (method === "GET" && path === "/api/schedules") return (json(200, { schedules: w.schedules ?? [] }), true);
   if (method === "DELETE" && path.startsWith("/api/schedules/")) {
