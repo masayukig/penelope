@@ -354,6 +354,36 @@ time,
   color: var(--color-text-info);
   box-shadow: 0 0 0 1px var(--color-border);
 }
+.resident-busy {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: flex;
+  padding: 3px 4px;
+  border-radius: 9999px;
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+.busy-dots {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.busy-dots i {
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.resident-busy .busy-dots {
+  gap: 2px;
+}
+.resident-busy i {
+  inline-size: 3px;
+  block-size: 3px;
+}
 .resident-stack {
   flex: none;
   display: inline-flex;
@@ -1005,6 +1035,60 @@ button.plan-dock:hover {
 }
 .room-entry-status:empty {
   position: absolute;
+}
+.room-bottom:has(> .presence-activity) {
+  padding-top: 6px;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.presence-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-inline: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.presence-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.presence-bubble b {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.presence-bubble {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  padding: 5px 12px;
+  border-radius: 16px 16px 16px 4px;
+  background: var(--color-neutral);
+}
+.presence-bubble .busy-dots {
+  margin-inline-start: 2px;
+  color: var(--color-text-primary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .presence-bubble .busy-dots i {
+    animation: presence-dot 1.4s ease-in-out infinite;
+  }
+  .presence-bubble .busy-dots i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .presence-bubble .busy-dots i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+}
+@keyframes presence-dot {
+  0%, 60%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
 }
 .direct-note {
   padding: 8px 12px;

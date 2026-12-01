@@ -298,5 +298,5 @@ export async function playEvening(house: FakeHouse, { long = false }: { long?: b
   await natsumi.sync({ mood: "明日は早起き", sleepiness: 86, sleep: { state: "falling_asleep", wake_at: tomorrow(6, 30) } });
   await aki.sync({ mood: "こたつが気持ちいい", sleepiness: 9, sleep: { state: "asleep", wake_at: tomorrow(7, 30) } });
   await myao.sync({ mood: "ながゆ中。のぼせる前に出るつもりだけど、もう少しだけ", sleepiness: 35, sleep: { state: "awake" } });
-  await sayaka.sync({ mood: "夜の散歩。星がきれい", sleepiness: 22, sleep: { state: "awake" }, activity: "thinking" });
+  await sayaka.sync({ mood: "夜の散歩。星がきれい", sleepiness: 22, sleep: { state: "awake" }, activity: "idle" });
 }

@@ -190,9 +190,57 @@ describe("the house's screen in a browser", () => {
     const house = await evening(t);
     const page = await open(t, house, PHONE);
     await house.agent("sayaka").sync({ mood: null, sleepiness: 0, sleep: { state: "awake" }, activity: "tool" });
-    assert.equal(await page.getByText("調べています…", { exact: true }).count(), 0);
+    assert.equal(await page.getByText(/^調べています…?$/).count(), 0);
     await page.getByRole("link", { name: "さやかとの1対1を開く" }).click();
-    await page.getByText("調べています…", { exact: true }).waitFor();
+    await page.getByText("調べています", { exact: true }).waitFor();
+  });
+
+  it("keeps current thinkers above the composer while reading older room messages", async (t) => {
+    const house = await evening(t, { long: true });
+    const page = await open(t, house, PC);
+    await page.getByRole("button", { name: "居間に入る" }).click();
+    const composer = field(page, "居間");
+    await composer.waitFor();
+    const room = page.getByRole("region", { name: "自分のいる部屋" });
+    const record = room.locator(".astryx-chat-layout");
+    await record.getByText("そのまま寝ちゃいそうだね", { exact: true }).waitFor();
+    await assertAtEnd(record);
+    await readFromTop(record);
+
+    const awake = { mood: null, sleepiness: 0, sleep: { state: "awake" as const } };
+    const penelope = house.agent("penelope");
+    await penelope.sync({ ...awake, activity: "thinking" });
+    await house.agent("aki").sync({ ...awake, activity: "tool" });
+    const thinking = room.getByText("考えています", { exact: true });
+    const tool = room.getByText("調べています", { exact: true });
+    await thinking.waitFor();
+    await tool.waitFor();
+    const fieldBox = await composer.boundingBox();
+    for (const indicator of [thinking, tool]) {
+      const box = await indicator.boundingBox();
+      assert.ok(box && fieldBox && box.y >= 0 && box.y + box.height <= fieldBox.y);
+    }
+    assert.equal(await record.evaluate((node) => node.scrollTop), 0);
+
+    await penelope.sync({ ...awake, activity: "idle" });
+    await thinking.waitFor({ state: "hidden" });
+    assert.ok(await tool.isVisible());
+  });
+
+  it("stops the peek's thinking dots when the reader requests reduced motion", async (t) => {
+    const house = await evening(t);
+    const page = await open(t, house, PC);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.getByRole("button", { name: "風呂を覗く" }).click();
+    const peek = page.getByRole("region", { name: "覗いている部屋" });
+    await house.agent("myao").sync({ mood: null, sleepiness: 0, sleep: { state: "awake" }, activity: "thinking" });
+    await peek.getByText("考えています", { exact: true }).waitFor();
+    const dots = peek.locator(".presence-bubble .busy-dots i");
+    const animated = () => dots.evaluateAll((nodes) => nodes.map((dot) => getComputedStyle(dot).animationName !== "none"));
+    assert.deepEqual(await animated(), [true, true, true]);
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.deepEqual(await animated(), [false, false, false]);
   });
 
   it("renews the foreground lease against the real house while the browser shows a conversation", { timeout: 15_000 }, async (t) => {
@@ -682,7 +730,7 @@ describe("the house's screen in a browser", () => {
     const agent = house.agent("penelope");
     const awake = { mood: null, sleepiness: 20, sleep: { state: "awake" as const } };
     await agent.sync({ ...awake, activity: "thinking" });
-    const thinking = page.getByText("考えています…", { exact: true }).first();
+    const thinking = page.getByRole("region", { name: "自分のいる部屋" }).getByText("考えています", { exact: true });
     await thinking.waitFor();
     await agent.reply({
       text: `# 洗濯物の予定\n\n${"- **明日の朝**に干す\n".repeat(12)}`,

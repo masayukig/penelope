@@ -4,10 +4,11 @@ import { IconButton } from "@astryxdesign/core/IconButton";
 import type { HouseDirectAvailability } from "@penelope/contract";
 
 import { BackIcon } from "./icons.tsx";
+import { ActivityBubbles } from "./Presence.tsx";
 import { ProfileFace, type Shown } from "./residents.tsx";
 import { type ConversationPane, ConversationRecord, LineNotice } from "./Room.tsx";
 import { Speak, type SpeakProps } from "./Speak.tsx";
-import { activityLabel, words } from "./words.ts";
+import { words } from "./words.ts";
 
 type DirectProps = ConversationPane & Pick<SpeakProps, "touch" | "writing" | "onWriting" | "onSay"> & {
   onBack: () => void;
@@ -22,6 +23,8 @@ export function Direct({ resident, availability, log, heading, phone, line, onRe
     : availability?.send === "deployment-unsupported" ? words.directUnsupported
     : availability?.sleeping ? words.directSleep
     : availability?.connected === false ? words.directWaiting : undefined;
+  const activity = availability?.activity;
+  const busy = resident && activity && activity !== "idle" ? [{ resident, activity }] : [];
 
   return (
     <section className="room" id="conversation" aria-labelledby="direct-heading">
@@ -30,7 +33,6 @@ export function Direct({ resident, availability, log, heading, phone, line, onRe
         {available ? <ProfileFace resident={resident} size={36} plain onProfile={timeline.onProfile} /> : null}
         <div className="room-title">
           <h2 id="direct-heading" ref={heading} tabIndex={-1}>{label}</h2>
-          {available ? <div className="resident-state" role="status">{activityLabel(availability.activity)}</div> : null}
         </div>
         {phone ? null : <IconButton icon={<Icon icon="close" />} label={words.backToPlan} variant="ghost" onClick={onBack} />}
       </header>
@@ -44,6 +46,7 @@ export function Direct({ resident, availability, log, heading, phone, line, onRe
             <>
               <LineNotice line={line} onRetry={onRetry} />
               <div className="room-entry-status" role="status">{note ? <p className="direct-note">{note}</p> : null}</div>
+              <ActivityBubbles busy={busy} />
               <Speak target={{ kind: "dm", name: resident.name }} online={line.kind === "open" && availability.send === "ready"} touch={touch} writing={writing} onWriting={onWriting} onSay={onSay} onSent={jumpToEnd} />
             </>
           }

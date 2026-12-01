@@ -14,6 +14,7 @@ import type { HouseActor, HousePersonView, HouseSpeech } from "@penelope/contrac
 import type { ConversationLog } from "../model/log.ts";
 import type { Line, Said, Session } from "../model/session.ts";
 import { BackIcon, EnterIcon, EyeIcon, PeopleIcon, ReconnectIcon } from "./icons.tsx";
+import { RoomActivity } from "./Presence.tsx";
 import { isAsleep, keyOf, ProfileFace, type ProfileOpener, ResidentCard, ResidentStack, type Shown } from "./residents.tsx";
 import { Speak, type Writing } from "./Speak.tsx";
 import { Timeline } from "./Timeline.tsx";
@@ -103,6 +104,8 @@ export function ConversationRecord({ log, label, empty, bottom, onRead, onOlder,
     if (!element || !messageArea || !composer) return;
 
     let lastEnd = 0;
+    let lastDockHeight = composer.offsetHeight;
+    const endBeforeGrowth = (end: number, dockHeight: number) => Math.min(end, lastEnd - Math.max(0, lastDockHeight - dockHeight));
     const distanceFrom = (end: number) => end - element.scrollTop;
     const updateButton = (end: number) => {
       setScrolledUp(distanceFrom(end) > 100);
@@ -111,19 +114,22 @@ export function ConversationRecord({ log, label, empty, bottom, onRead, onOlder,
     const trackReader = () => {
       if (element.clientHeight === 0) return;
       const end = element.scrollHeight - element.clientHeight;
-      if (end === lastEnd) following.current = distanceFrom(end) <= FOLLOW_DISTANCE;
-      else if (following.current) following.current = distanceFrom(Math.min(lastEnd, end)) <= FOLLOW_DISTANCE;
+      const dockHeight = composer.offsetHeight;
+      if (end === lastEnd && dockHeight === lastDockHeight) following.current = distanceFrom(end) <= FOLLOW_DISTANCE;
+      else if (following.current) following.current = distanceFrom(endBeforeGrowth(end, dockHeight)) <= FOLLOW_DISTANCE;
       else if (distanceFrom(end) < 1) following.current = true;
       updateButton(end);
     };
     const observer = new ResizeObserver(() => {
       if (element.clientHeight === 0) return;
       const end = element.scrollHeight - element.clientHeight;
-      if (end !== lastEnd && following.current) {
-        following.current = distanceFrom(Math.min(lastEnd, end)) <= FOLLOW_DISTANCE;
+      const dockHeight = composer.offsetHeight;
+      if ((end !== lastEnd || dockHeight !== lastDockHeight) && following.current) {
+        following.current = distanceFrom(endBeforeGrowth(end, dockHeight)) <= FOLLOW_DISTANCE;
         if (following.current) element.scrollTop = end;
       }
       lastEnd = end;
+      lastDockHeight = dockHeight;
       updateButton(end);
     });
     observer.observe(element);
@@ -227,6 +233,7 @@ export function MyRoom({ room, access, entryNotice, log, touch, writing, onWriti
             <div className="room-entry-status" role="status">
               {entryNotice ?? (member ? null : <p className="room-reading">{access === "entering" ? words.entering : words.readOnlyBody}</p>)}
             </div>
+            <RoomActivity occupants={room.occupants} />
             {member ? (
               <Speak target={{ kind: "room", name: room.name, others }} online={line.kind === "open"} touch={touch} writing={writing} onWriting={onWriting} onSay={onSay} onSent={jumpToEnd} />
             ) : null}
@@ -319,6 +326,7 @@ export function PeekRoom({ room, log, mine, swapped, unread, hidden, onOlder, on
         bottom={() =>
           <>
             <LineNotice line={line} onRetry={onRetry} />
+            <RoomActivity occupants={room.occupants} />
             <div className="peek-bar">
               <p className="peek-note">
                 <Icon icon={EyeIcon} size="sm" color="inherit" />

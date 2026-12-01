@@ -4,9 +4,9 @@ import type { AgentActivity, HouseActor } from "@penelope/contract";
 const spaced = (name: string) => (/[\x20-\x7e]$/.test(name) ? `${name} ` : name);
 const names = (residents: readonly HouseActor[]) => residents.map(({ name }) => name).join("・");
 
-export function activityLabel(activity: AgentActivity | undefined): string | undefined {
-  if (activity === "thinking") return "考えています…";
-  if (activity === "tool") return "調べています…";
+export function activityLabel(activity: AgentActivity | undefined, suffix = "…"): string | undefined {
+  if (activity === "thinking") return `考えています${suffix}`;
+  if (activity === "tool") return `調べています${suffix}`;
 }
 
 export const words = {
@@ -62,6 +62,7 @@ export const words = {
   asleepMark: "（寝ている）",
   awake: "起きている",
   asleepUntil: (time: string) => `寝ている・${time} に起きる`,
+  thinkingNow: (residents: readonly HouseActor[]) => `${spaced(names(residents))}が考えています`,
   disconnected: "つながっていない",
   syncLost: "接続が切れている",
   thisScreen: "この画面を開いている",

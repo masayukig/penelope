@@ -2,7 +2,7 @@ import { Avatar } from "@astryxdesign/core/Avatar";
 import { Icon } from "@astryxdesign/core/Icon";
 import type { MouseEvent } from "react";
 
-import type { HouseActor, HouseAwayResident, HouseExpression, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
+import type { AgentActivity, HouseActor, HouseAwayResident, HouseExpression, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
 
 import { ExternalIcon, MoonIcon, WarningIcon } from "./icons.tsx";
 import { hashOf } from "./route.ts";
@@ -35,6 +35,18 @@ function statusOf(resident: AvatarResident) {
 export function isAsleep(resident: AvatarResident): boolean {
   const status = statusOf(resident);
   return status != null && status.sleep.state !== "awake";
+}
+
+export type BusyActivity = Exclude<AgentActivity, "idle">;
+
+export function busyActivity(resident: AvatarResident): BusyActivity | undefined {
+  const status = statusOf(resident);
+  const activity = !isDown(resident) && status?.sleep.state === "awake" ? status.activity : undefined;
+  return activity === "idle" ? undefined : activity;
+}
+
+export function BusyDots() {
+  return <span className="busy-dots" aria-hidden><i /><i /><i /></span>;
 }
 
 function isDown(resident: AvatarResident): boolean {
@@ -71,6 +83,8 @@ export function ResidentAvatar({ resident, size, expression, plain = false, name
         <span className="resident-moon" aria-hidden>
           <MoonIcon width={Math.max(10, Math.round(size * 0.3))} height={Math.max(10, Math.round(size * 0.3))} />
         </span>
+      ) : !plain && busyActivity(resident) ? (
+        <span className="resident-busy"><BusyDots /></span>
       ) : null}
     </span>
   );
