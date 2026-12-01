@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { linksOf } from "@penelope/web-ui";
+import { emojiOf, linksOf, TextMarkdown } from "@penelope/web-ui";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 /** The parts as [text, href] pairs; a part with no href is plain text. */
 const parts = (text: string) => linksOf(text).map((part) => (part.href === undefined ? [part.text] : [part.text, part.href]));
@@ -55,5 +57,36 @@ describe("the addresses in a text", () => {
 
   it("does not take https inside a word", () => {
     assert.deepEqual(parts("xhttps://example.com"), [["xhttps://example.com"]]);
+  });
+});
+
+describe("emoji shortcodes in a text", () => {
+  /** The text of the message once rendered. */
+  const shown = (markdown: string) => {
+    const box = document.createElement("div");
+    box.innerHTML = renderToStaticMarkup(createElement(TextMarkdown, null, markdown));
+    return box.textContent;
+  };
+
+  it("knows an emoji by its Slack name", () => {
+    assert.equal(emojiOf("coffee"), "☕");
+    assert.equal(emojiOf("+1"), "👍");
+    assert.equal(emojiOf("no_such_emoji"), undefined);
+    assert.equal(emojiOf("constructor"), undefined);
+  });
+
+  it("shows a known shortcode as its emoji and leaves an unknown one as it is", () => {
+    assert.equal(shown("コーヒー :coffee: どうぞ :+1::no_such_emoji:"), "コーヒー ☕ どうぞ 👍:no_such_emoji:");
+    assert.equal(shown(":white_check_mark:済み"), "✅済み");
+  });
+
+  it("leaves a shortcode in code as it is written", () => {
+    assert.equal(shown("`:coffee:`"), ":coffee:");
+    assert.equal(shown("```\n:coffee:\n```"), ":coffee:");
+  });
+
+  it("leaves times and addresses alone", () => {
+    assert.equal(shown("12:30:45 と 10:100:00"), "12:30:45 と 10:100:00");
+    assert.equal(shown("https://example.com:8080/a:b: :b:"), "https://example.com:8080/a:b: 🅱️");
   });
 });
