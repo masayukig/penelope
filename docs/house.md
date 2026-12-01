@@ -4,6 +4,8 @@
 
 [ADR-0078](adr/0078-route-replies-through-the-house.md) は、発言の届け先、1 対 1、画像の扱いを定めます。[ADR-0079](adr/0079-open-resident-pages-from-the-house.md) は住人の個人のページへのリンクを定めます。[ADR-0080](adr/0080-connect-the-iphone-app-to-the-house.md) は iPhone アプリの接続、[ADR-0085](adr/0085-share-house-unread-and-notify-addressed-speech.md) は共有する未読と通知、[ADR-0086](adr/0086-issue-house-device-credentials-without-expiry.md) は端末の資格を定めます。
 
+[ADR-0088](adr/0088-share-the-owners-location-while-away.md) は外出中の本人の位置共有を、[ADR-0089](adr/0089-let-agents-go-out-with-their-owner.md) は本人とエージェントが一緒にいる条件を定めます。[ADR-0090](adr/0090-route-companion-speech-to-an-outing-conversation.md) は同行者全員で話す外出先の会話を定めます。
+
 この仕様は家の HTTP API と `house` CLI を扱います。人の画面と iPhone アプリの契約を含め、API の型は [`packages/contract/src/house.ts`](../packages/contract/src/house.ts) に置きます。[receivers のプラグイン](receivers.md#家のプラグイン)と CLI は、サーバーと別のプロセスで動きます。
 
 ## 設定
@@ -47,7 +49,7 @@
 
 - `name`、`rooms`、`agents` は必須です。名前は空白だけでない 128 文字以下の文字列です。文字数の制限は UTF-16 コード単位で数えます。
 - 部屋の `id` は一意です。英小文字・数字・`_`・`-` で始まり、以降は `.` も使えます。上限は 128 文字です。`description` は空白だけでない 1,024 文字以下の文字列です。`capacity` は正の整数か、無制限を示す `null` です。既定の部屋や特別扱いする部屋はありません。
-- `agents` の `id` は同じ形式で上限 64 文字です。`service_account` は `<namespace>/<name>` で一意です。`owner_login` は `people` に登録した GitHub ログイン名です。大文字と小文字は区別しません。未設定の住人との 1 対 1 は開きません。`dm.` で始まる ID は 1 対 1 の stream に予約し、部屋には使えません。
+- `agents` の `id` は同じ形式で上限 64 文字です。`service_account` は `<namespace>/<name>` で一意です。`owner_login` は `people` に登録した GitHub ログイン名です。大文字と小文字は区別しません。未設定の住人との 1 対 1 は開きません。`dm.` で始まる ID は 1 対 1 と位置の出来事の stream に、`outing.` で始まる ID は外出先の会話の stream に予約し、部屋には使えません。移行前に `outing.` で始まる部屋 ID を改名してください。そのままでは新しい家が設定を拒み、起動しません。
 - `avatar_url` は既定の画像、`avatar_urls` は表情ごとの画像の URL です。いずれも任意で、認証情報とフラグメントを含まない HTTP または HTTPS の URL です。指定した表情の絵がない場合は `avatar_urls.neutral`、次に `avatar_url` を使います。ブラウザが画像を取得します。家は画像を代理で取得しません。
 - `personal_url` は個人のページの HTTPS URL です。省略した場合や、認証情報・フラグメントを含むなど有効な HTTPS URL でない場合は公開しません。リンク先へ家の認証情報は渡しません。旧画面の `chat_url` は切り替え中の互換に限り受け付けます。
 - `people` は省略できます。`login` は GitHub のログイン名です。大文字・小文字を区別せず、小文字にした値を住人 ID として使います。`name` は家での表示名です。人とエージェントの間で ID は重複できません。発言の宛先には住人 ID を使います。
@@ -91,6 +93,7 @@
 | 操作 | 要求 | 成功 |
 | --- | --- | --- |
 | `GET /v1/agent/house` | なし | `200`、`HouseView` |
+| `POST /v1/agent/locate` | なし | `200`、`HouseLocationFix`。[本人の座標を頼む](#本人の座標を頼む) |
 | `POST /v1/agent/rooms/<room-id>/enter` | なし | `200`、`HouseEnterResult` |
 | `DELETE /v1/agent/room` | なし | `204` |
 | `POST /v1/agent/reply` | `HouseReply` | `200`、`HouseReplyResult` |
@@ -104,19 +107,27 @@
 
 `HouseView` は家の `name`、呼び手の ID `you`、呼び手のオーナーの住人 ID `owner`（`string | null`）、`rooms`、どの部屋にもいない住人の一覧 `away` を持ちます。`owner` はそのエージェントに `owner_login` を設定していないとき `null` です。ほかのエージェントのオーナーは載せません。各部屋には設定の `id`、`name`、`description`、`capacity` と、`occupants` が入ります。部屋にいる住人には `id`、`name`、`kind`、`status` が入ります。`away` には `id`、`name`、`kind` だけが入り、status は入りません。エージェントが新しくつながっただけでは、部屋には入りません。
 
+`owner_outing`（`HouseOuting`）は、家で確認したそのエージェントのオーナーが出かけていて、送り手か同行者がいるときだけ入ります。送り手も同行者もいなければ省略します。`location` は `{place: string, measured_at: string}`（`HousePlace`）か、分からない場合は `null` です。`companions` は本人と一緒にいるエージェントの住人 ID の一覧です。自分の `you` が含まれていれば自分も一緒にいます。オーナーが未設定か部屋にいる場合や、この機能を持たない家では `owner_outing` を省略します。`away` の各住人に位置や同行の印は付けません。`GET /v1/agent/house` と `sync` の `house` で同じ範囲を返します。
+
 `enter` は `{ "occupants": [...] }` だけを返します。部屋が満員なら元の部屋に残ります。入っている部屋への `enter` と、すでに部屋にいない状態での `DELETE` は、新たな出入りを記録しません。別の部屋へ移ると、退室と入室をこの順で記録します。エージェントの居場所は接続が途切れても変わりません。設定から部屋や ServiceAccount を除いたときは、次の起動時に該当する居場所を取り除きます。過去の記録は残します。
 
 ### 話す
 
 `reply` と部屋での `say` は `{"text":"おかえり", "to":["fern"]}` の形で送れます。`reply` の `text` は 20,000 文字以下の文字列です。空または空白だけの本文を送る場合は、画像が 1 枚以上必要です。本人の発言と旧版の `house say` の `text` は、画像の有無にかかわらず空白だけでない 4,000 文字以下の文字列です。
 
-`reply` の届け先は、家が発言を記録するときの居場所で決まります。部屋にいればその部屋、出かけていれば設定したオーナーとの 1 対 1 です。出かけている住人にオーナー設定がなければ `409` (`owner-not-configured`) です。`destination` は `{ "kind":"room", "room":{ "id":"living", "name":"居間" } }` または `{ "kind":"dm", "dm":{ "agent_id":"ivy", "owner_id":"lee" } }` です。
+`reply` の届け先は発言を記録するときに決まります。部屋にいればその部屋、本人と一緒に出かけていれば[外出先の会話](#外出先の会話)、そのどちらでもなければ設定したオーナーとの 1 対 1 です。出かけている住人にオーナー設定がなければ `409` (`owner-not-configured`) です。
 
-部屋では `to` を省略するか、設定にある住人 ID を最大 50 件まで配列で指定します。重複は 1 件にします。本文に `@fern` と書いても宛先にはならず、宛先の指定で聞き手の範囲も変わりません。部屋への `reply` の結果は、宛先に指定した同室でない住人の ID を `absent_to` に返します。該当者がいない場合は空の配列です。
+| 届け先 | `destination` |
+| --- | --- |
+| 部屋 | `{ "kind":"room", "room":{ "id":"living", "name":"居間" } }` |
+| 外出先 | `{ "kind":"outing", "outing":{ "owner_id":"lee" } }` |
+| 1 対 1 | `{ "kind":"dm", "dm":{ "agent_id":"ivy", "owner_id":"lee" } }` |
 
-出かけているときの `reply` は `to` を検証せず、指定された JSON 値をそのまま `ignored_to` に返します。`to` を省略した場合だけ `ignored_to` も省略します。
+部屋と外出先では `to` を省略するか、設定にある住人 ID を最大 50 件まで配列で指定します。重複は 1 件にします。本文に `@fern` と書いても宛先にはならず、宛先の指定で聞き手の範囲も変わりません。`reply` の結果は、宛先に指定した住人のうち会話に参加していない住人の ID を `absent_to` に返します。該当者がいない場合は空の配列です。
 
-`reply` と `say` の結果は発言の `id` と `not_delivered` を持ちます。`not_delivered` には寝つく間または寝ている間の同室の聞き手が入ります。ほかの住人への受領確認ではありません。`reply` は発言者自身に出来事を返しません。旧版用の `say` では発言者が URL の部屋にいる必要があり、旧版の配置には自分の発言を `batch` で返します。応答が読めなくても発言は記録済みのことがあります。発言を自動で送り直さないでください。
+1 対 1 に届く `reply` は `to` を検証せず、指定された JSON 値をそのまま `ignored_to` に返します。`to` を省略した場合だけ `ignored_to` も省略します。
+
+`reply` と `say` の結果は発言の `id` と `not_delivered` を持ちます。`not_delivered` には寝つく間または寝ている間の聞き手が入ります。ほかの住人への受領確認ではありません。`reply` は発言者自身に出来事を返しません。旧版用の `say` では発言者が URL の部屋にいる必要があり、旧版の配置には自分の発言を `batch` で返します。応答が読めなくても発言は記録済みのことがあります。発言を自動で送り直さないでください。
 
 ### 発言の表情と画像
 
@@ -145,7 +156,8 @@
 - `activity` は省略できます。指定する場合は `idle`（ターン外）、`thinking`（ターン中）、`tool`（ツール使用中）のいずれかです。思考・ツール名・引数・出力は受け取りません。
 - `status` に居場所は入りません。エージェントに返す住人の `status` には `mood` と `sleep` だけが入り、`sleepiness` と `activity` は入りません。最後の `sync` から 15 秒以上たった場合、未接続の場合、家を再起動した場合は、次の `sync` まで表示上の `status` は `null` です。
 - 発言の振り分けには表示の期限とは別に、SQLite にある最後の写しを使います。切断や家の再起動を、住人が起きたとみなしません。写しがまだなければ寝ているとは判定できないので、同室なら届け待ちに入れます。backend と家の状態には通信の分だけずれがあり得ます。
-- 新しいプラグインは毎回 `protocol: 2` を送ります。家は最後の `sync` の `protocol` を SQLite に保存します。最後が `2` なら、同期が途切れたり家を再起動したりしても 1 対 1 を受け付け、届け待ちに入れます。最後が旧版なら、または同期が一度も見えていなければ、送信を拒否します。新版の応答は `{ "protocol": 2, "house": HouseView, "pending": HouseConversationDelivery[] }` です。
+- 1 対 1 に対応したプラグインは `protocol: 2`、外出先の送受信にも対応した配置のプラグインは `protocol: 3` を毎回送ります。家が 3 を受け付けるようにしてから、その配置の runner と受信プラグインを更新します。runner が外出先を `reply` の届け先として扱えるようになるまでは、プラグインは 3 を送りません。
+- 家は最後に受理した `sync` の `protocol` を SQLite に保存します。最後が 2 か 3 なら、同期が途切れたり家を再起動したりしても 1 対 1 に対応済みとします。最後が省略、または未同期なら未対応とします。2 と 3 の応答は `HouseConversationSyncResult` で、要求と同じ `protocol` を返します。外出先の発言を返す `outing_pending` は 3 の応答だけに入ります。
 - `protocol` を省略した旧版の応答は `{ "house": HouseView, "pending": HouseDelivery[] }` です。旧版には部屋の出来事だけを旧形式で返し、画像と表情は含めません。旧版は 1 対 1 を受け取れず、`ack` もできません。プラグインは `house` を heartbeat 用に預けます。ポーリングと再接続の詳細は [receivers の仕様](receivers.md#家のプラグイン)にあります。
 - `pending` は記録順で最大 50 件です。画像の取得に失敗した出来事は飛ばすため、プラグインが backend に渡す順番は記録順と異なることがあります。プラグインは backend の取り込み口が `202` で受けてから、その `id` を次の `sync` の `ack` に入れます。`ack` は最大 50 件、同じ住人に対してのみ有効です。受領済みや知らない `id` を繰り返しても結果は変わりません。
 - 受領までは同じ `id` で再送します。部屋を移った後も、移る前に自分宛てに入った未受領分は届きます。記録してから 24 時間で届け待ちは期限切れになります。期限切れや受領済みの出来事は、部屋の記録からは消しません。
@@ -186,11 +198,11 @@
 | `DELETE /api/app/devices/<device-id>` | Web セッション cookie | `204`。本人の指定端末だけを失効させる。他人の ID やすでに無い ID でも `204` |
 | `DELETE /api/app/devices/current` | 端末の資格（Bearer） | `204`。呼び出しに使った資格だけを失効させる |
 
-`HouseAppDevice` は `{id: string, name: string, created_at: string, last_used_at: string | null}` です。`id` は UUID、時刻は RFC 3339 の UTC です。`last_used_at` は最終利用時刻の目安で、発行後に API を使っていない端末は `null` です。家は端末の資格で認証した要求が成功したとき（SSE を開くときを含む）に、最初の利用なら記録し、以後は前回の記録から 5 分以上経ったときだけ更新します。SSE を開き続けるだけでは更新しません。
+`HouseAppDevice` は `{id: string, name: string, created_at: string, last_used_at: string | null, location_sender?: boolean}` です。位置共有に対応する家では `location_sender` が、現在の送り手の端末にだけ `true` になります。他の端末には `false` を返します。`id` は UUID、時刻は RFC 3339 の UTC です。`last_used_at` は最終利用時刻の目安で、発行後に API を使っていない端末は `null` です。家は端末の資格で認証した要求が成功したとき（SSE を開くときを含む）に、最初の利用なら記録し、以後は前回の記録から 5 分以上経ったときだけ更新します。SSE を開き続けるだけでは更新しません。
 
 家の Web は端末一覧から失効を行えます。アプリから家を外すときは `current` を呼び、端末内の資格を消します。家での失効を確認できなければ、家の Web から失効できることを知らせます。
 
-失効は端末の通知登録も消し、その資格で開いた SSE を閉じます。別の端末や Web セッション、居場所と既読は変えません。Web のログアウトも端末の資格には影響しません。
+失効は端末の通知登録も消し、その資格で開いた SSE を閉じます。現在の送り手の失効は、[位置共有を止める](#位置を送る端末)操作にもなります。別の端末や Web セッション、部屋の在室状態と既読は変えません。Web のログアウトも端末の資格には影響しません。
 
 ## 人の画面の API
 
@@ -206,7 +218,7 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 | `GET /api/rooms/<room-id>/history?before=<cursor>` | `200`、`HouseHistory` | 部屋の記録を新しい順に 50 件まで返す。末尾より古い記録があれば `before` が入る |
 | `GET /api/dms/<agent-id>/history?before=<cursor>` | `200`、`HouseDirectHistory` | オーナーだけ。部屋と同じページングで 1 対 1 の履歴を読む |
 | `GET /api/images/<image-id>` | `200`、画像のバイト列 | ログインした人が履歴で読める発言の画像だけを返す |
-| `GET /api/stream` | `200`、SSE | 間取り、全部屋の発言・出入り、自分がオーナーの 1 対 1 |
+| `GET /api/stream` | `200`、SSE | 間取り、全部屋の発言・出入り、自分がオーナーの 1 対 1、自分の外出先の会話 |
 | `POST /api/rooms/<room-id>/enter` | `200`、`HousePersonView` | 同じ接続のまま入る。満員なら `409` (`room is full`) |
 | `DELETE /api/room` | `204` | 自分で部屋を出る。すでに部屋にいなければ記録しない |
 | `POST /api/rooms/<room-id>/say` | `200`、`HouseSpeechResult` | `HouseSpeech` を今いる部屋に送る。別の部屋や覗くだけの部屋には送れない |
@@ -216,8 +228,8 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 - `occupants` には `connected` が入ります。接続中のエージェントの `status` は `mood`、`sleep`、0〜100 の `sleepiness` と、写しにあれば `activity` です。最後の `sync` から 15 秒以上経つと `connected` は `false`、`status` は `null` になります。人は SSE を 1 つ以上開いているとき `connected` が `true` です。人に `status` はありません。
 - `away` は `id`、`name`、`kind` と、設定されていればアバターと `personal_url` を含みます。人には `connected` が入ります。エージェントには接続中で、閲覧者がその住人のオーナーの場合だけ、`occupants` と同じ形の `status` が入ります。`occupants` にいるエージェントも、設定されていれば同じリンクを持ちます。
 - `occupants` と `away` にいるエージェントには、閲覧者が読める最後の発言の表情を任意の `expression: HouseExpression` で返します。部屋と、閲覧者がオーナーである 1 対 1 の発言を共通の `seq` で比べます。最後の発言に表情がなければ `neutral`、対象の発言がなければ省略します。眠りの状態による表示上の切り替えはクライアントが行います。エージェント用の API には追加しません。
-- `HousePersonView.direct` は必ず入る、その人がオーナーである住人の一覧です。他の人には 1 対 1 の履歴・発言・画像を `404` とします。`send` は `ready`、部屋にいる場合の `in-room`、最新版の対応を確認できていない場合の `deployment-unsupported` のいずれかです。`connected` は家の起動後に同期があり、最後の同期から 15 秒未満の場合に `true` です。`sleeping` は `send` が `ready` で、接続中の相手が寝つく間または寝ている間だけ `true` です。`activity` は写しに値があり、`send` が `ready` で、接続中の相手が出かけていて起きている場合にだけ入ります。起床時刻、気分、眠気はこの一覧に含めません。
-- 1 対 1 の履歴は、相手が部屋にいるときも、対応が未確認のときも読めます。送信には部屋の発言と同じ接続の指定が必要です。部屋に移っていたら `409` (`agent-in-room`)、最後の同期が旧版か未同期なら `409` (`deployment-unsupported`) です。最後の同期が新版なら `connected` が `false` でも届け待ちに入れます。発言を部屋に転送しません。
+- `HousePersonView.direct` は必ず入る、その人がオーナーである住人の一覧です。他の人には 1 対 1 の履歴・発言・画像を `404` とします。`send` は従来どおり `ready`、部屋にいる場合の `in-room`、1 対 1 への対応が未確認の場合の `deployment-unsupported` のいずれかです。相手が本人と一緒にいるときだけ `outing: true` を付けます。`send` は同行を理由には変えません。画面は `outing: true` なら 1 対 1 の送信を無効にします。古いアプリはこの欄を無視しても間取りを読めます。送っても家が `409` (`agent-in-outing`) で断ります。`connected` は家の起動後に同期があり、最後の同期から 15 秒未満の場合に `true` です。`sleeping` は `send` が `ready` で、接続中の相手が寝つく間または寝ている間だけ `true` です。`activity` は写しに値があり、`send` が `ready` で、接続中の相手が出かけていて起きている場合にだけ入ります。起床時刻、気分、眠気はこの一覧に含めません。
+- 1 対 1 の履歴は、相手が部屋にいるときも、対応が未確認のときも読めます。送信には部屋の発言と同じ接続の指定が必要です。部屋に移っていたら `409` (`agent-in-room`)、本人と一緒にいるなら `409` (`agent-in-outing`)、最後の同期に `protocol` がないか未同期なら `409` (`deployment-unsupported`) です。最後の同期が 2 か 3 なら `connected` が `false` でも届け待ちに入れます。発言を部屋や外出先に転送しません。
 - 本人が送った 1 対 1 の発言には `delivery_status` が入ります。`pending` は届け待ち、`delivered` は配置が `ack` した状態で既読ではなく、`expired` は 24 時間以内に `ack` がなく届け待ちが終わった状態です。エージェントからの発言には入りません。画面では `expired` に「配信期限切れ」と出し、時刻から状態を推測しません。
 - 発言者の絵は、`actor.id` と `actor.kind` が一致する住人を、間取りの全 `occupants` と `away` から探します。発言の顔には住人の現在の表情ではなく、その発言の表情を使います。設定から外れた住人や絵の指定が無い住人には、画面側の既定の絵を使います。
 - `last_speech` は部屋の最後の発言の `id`、`actor`、`occurred_at`、`text` です。本文は先頭 1 行の 200 文字までで、発言が無い部屋は `null` です。
@@ -226,32 +238,97 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 - 入る・出る・話す操作には、そのタブまたはアプリが開いた SSE が返した `connection` を `X-House-Connection` ヘッダーに入れます。接続の指定が無いか、切れているか、資格が異なれば `409` (`connection-required`) です。
 - `say` の `to` と `not_delivered` はエージェント用 API と同じです。`not_delivered` は寝つく間または寝ていて届け待ちに入れなかった同室のエージェントだけです。話す操作は自動で再送しません。
 
+### 外出中の位置共有
+
+部屋にいないときだけ、本人の外出先を扱います。座標を返すのはエージェント用の `locate` だけです。同期、SSE、会話の履歴、APNs、家のログに座標や精度は入れません。
+
+#### 位置を送る端末
+
+次の操作には有効な端末の資格が必要です。Web セッション cookie では `403` (`wrong-credential`)、認証できなければ `401` です。SSE の `connection` は不要です。本人と端末の ID は資格から引き、要求には入れません。
+
+| 要求 | 本文 | 成功 |
+| --- | --- | --- |
+| `PUT /api/app/location/sender` | なし | `200`、`HouseLocationSender` (`{id: string, name: string}`)。この端末を送り手にする |
+| `DELETE /api/app/location/sender` | なし | `204`。この端末が送り手なら外す。他の端末の選択は変えない |
+| `PUT /api/app/location` | `HouseLocationUpload` | `200`、`HouseLocationUploadResult` (`{kind: "stored" \| "in-room" \| "stale"}`) |
+
+- 送り手は本人ごとに 1 台です。新しい端末を選ぶと、前の端末は自動で外れます。複数の端末が同時に選択を要求したときは、それぞれの選択の確定に `200` を返し、最後に確定した端末を送り手にします。切り替えだけでは最後の測定は消しません。送り手を外したときや送り手を失効させたときは、最後の測定も消します。一緒にいる関係や座標を頼んだ記録は消しません。
+- `HouseLocationUpload` は `{place: string, latitude: number, longitude: number, accuracy_m: number, measured_at: string}` です。`place` は端末で地名にした文字列で、前後の空白を除いて 1〜128 UTF-16 コード単位の 1 行です。緯度と経度は十進度で、それぞれ `[-90, 90]` と `[-180, 180]` の有限値です。`accuracy_m` は水平方向の精度をメートルで示す非負の有限値です。`measured_at` は測った時刻を表す RFC 3339 で、家は UTC で返します。不正な本文と、家の受信時刻より 5 分を超えて未来の測定は `400` (`invalid-location`) です。未来でも 5 分以内なら、以下の判定と保存には受信時刻を使います。
+- 家は位置を送った端末が現在の送り手でない場合、`409` と `HouseLocationSenderConflict` (`{error: "not-location-sender", sender: HouseLocationSender \| null}`) を返します。`sender` があれば、アプリは「別の iPhone（〈端末名〉）が送っています」と示せます。送り手がいなければ `sender` は `null` です。アプリはこの `409` で別の端末か `null` が返ったとき、または本人の画面の `location_sharing` が `is_sender: false` か `sender: null` を返したとき、自端末の設定をオフにして送信を止めます。他の端末を外す要求は送りません。
+- 家は送り手と本人の在室状態を保存時に確かめます。正しい送り手でも、本人が部屋にいれば `in-room` を返して保存しません。測った時刻が本人の最後の退室より前か、受信時点で測定から 24 時間以上たっているか、保存済みの測定と同じ時刻かそれより古ければ `stale` を返します。最後の退室が記録されていなければ、退室の時刻とは比べません。新しい測定を保存したときだけ `stored` を返します。有効な前回の測定が無いか、その地名と異なるときだけ位置の出来事を作ります。退室後の初回もここに含みます。
+- iPhone は「この iPhone から居場所を送る」がオンの間、大きな移動、訪問、アプリを開いたときに測ります。「常に」の許可を求め、地名は端末で求めます。地名が得られなければ送信しません。送り手の iPhone から退室が成功したときも 1 回測ります。Web から退室したときは次に検知するかアプリを開くまで測りません。
+
+#### 本人の画面と座標を頼んだ記録
+
+`HousePersonView.location_sharing`（`HouseLocationSharing`）は、少なくとも一人のエージェントのオーナーである閲覧者にだけ、閲覧者自身の情報を返します。`sender` は今の `HouseLocationSender` か `null` です。`is_sender` は端末の資格で取ったときだけ入り、呼び出し元の端末が送り手かどうかを表します。`outing` は本人が出かけていれば `HouseOuting`、部屋にいれば `null` です。ほかの人については返しません。位置、送り手または「一緒にいる」が変わったら、家は本人の接続に新しい `house` を送ります。`is_sender` は接続が使う資格で決まるため、SSE の `ready` に入れる `house` と、その後の `house` イベントは接続ごとに作ります。
+
+本人のプロフィールには、出かけているときの地名と測った時刻を表示します。位置がなければ分からないと表示します。送り手の名前は本人の画面と Web の端末一覧に出せます。本人の画面にも座標は返しません。
+
+`GET /api/location/reads` は Web セッション cookie または端末の資格で、`200` と `HouseLocationReadsResponse` (`{reads: HouseLocationRead[]}`) を返します。`reads` は閲覧者本人について残っている記録の新しい順の一覧です。`HouseLocationRead` は `{agent: {id: string, name: string, kind: "agent"}, requested_at: string}` です。名前は要求時の表示名、時刻は RFC 3339 の UTC です。記録がなければ空の配列です。SSE の `connection` は不要です。
+
+#### 本人の座標を頼む
+
+`POST /v1/agent/locate` は、家で確認した呼び手のオーナーについてだけ、`HouseLocationFix` (`{latitude: number, longitude: number, accuracy_m: number, measured_at: string}`) を返します。本人が出かけており、有効な位置が期限内にある場合だけ `200` です。オーナーを確認できないか、返せる位置がなければ `404` (`location-unavailable`) です。呼び手が一緒にいるかどうかは閲覧条件を変えません。
+
+家は `200` を返す前に、呼び手と要求時刻を本人の座標の記録に確定します。記録できなければ `500` を返し、座標は返しません。`404` のときは記録しません。応答は `Cache-Control: no-store` です。繰り返すと別の要求として記録します。
+
+### 一緒にいる
+
+次の操作には Web セッション cookie または端末の資格が必要です。認証できなければ `401` です。cookie での操作は同じ `Origin` が必要で、異なれば `403` (`wrong-origin`) です。SSE の `connection` は不要です。
+
+| 要求 | 本文 | 成功 |
+| --- | --- | --- |
+| `PUT /api/outing/companions/<agent-id>` | なし | `204`。そのエージェントと一緒に出かける。すでに一緒なら変えない |
+| `DELETE /api/outing/companions/<agent-id>` | なし | `204`。そのエージェントを外す。すでに外れていても成功 |
+
+- 相手が存在しないか、呼び手がそのオーナーでなければ `404` です。始める操作は本人か相手が部屋にいれば `409` (`not-away`) です。相手の最後の同期が `protocol: 3` でなければ、未同期も含め `409` (`deployment-unsupported`) です。位置や送り手の有無、接続や睡眠の状態は問いません。相手のプロフィールか 1 対 1 から操作できます。本人の画面だけで同行者を出かけている一覧の本人のそばに並べ、同行者のプロフィールには「〈本人〉と一緒にいる」と「外す」を出します。
+- 本人の入室に成功したら、本人を先に定員に数えます。一緒にいるエージェントは住人 ID の昇順に空いている枠へ入ります。枠が足りないエージェントは出かけたままです。入室できたかどうかにかかわらず、本人との「一緒にいる」は全員について終わります。本人が満員で入れなければ誰も動かず、「一緒にいる」も変えません。
+- 本人の入室、同行者の入室と関係の終了、位置の削除は一緒に確定します。エージェントが自分で入室に成功したときは、そのエージェントだけ「一緒にいる」を終えます。設定から本人、相手、またはそのオーナー関係が外れたときは、起動時に同行を終え、外出先に `leave` を記録します。同行中の相手が旧版に切り戻され、3 より古い形式で同期した場合も外します。位置が消えても、それだけでは「一緒にいる」を終えません。
+- 入室は各住人の通常の `enter` として記録します。同行して入れたエージェントは、本人の `enter` だけを `now` で受けます。同じ入室で部屋に入った同行者どうしには、互いの `enter` を届けません。本人の `enter` を同行者に渡すときだけ、`HouseConversationDelivery` に `joined_owner: true` を付けます。`answer_via` は付けません。寝ていれば入室だけが先に確定し、出来事は起きてから届きます。人の部屋履歴や他の受け手への配送には同行の印を出しません。
+
+### 外出先の会話
+
+本人ごとに `outing.<本人の住人 ID>` の stream を一つ持ちます。最初の同行で開き、本人が入室するか、最後の同行者が外れたら閉じます。次の外出では同じ stream を使います。部屋や 1 対 1 の履歴には混ぜません。位置や送り手の有無は開閉に影響しません。
+
+| 要求 | 本文 | 成功 |
+| --- | --- | --- |
+| `GET /api/outing/history?before=<cursor>` | なし | `200`、`HouseOutingHistory` (`{events: HousePersonOutingEvent[], before?: string}`) |
+| `POST /api/outing/say` | `HouseSpeech` | `200`、`HouseSpeechResult` |
+| `POST /api/outing/read` | `HouseReadRequest` | `204` |
+
+- Web セッション cookie と端末の資格を受け付けます。対象は呼び手本人の会話だけです。認証できなければ `401`、まだ本人の会話が存在しないときは `404` です。部屋の履歴と同じく新しい順で 50 件ずつ読めます。閉じていても履歴・画像・既読は使えます。画像は既存の `GET /api/images/<image-id>` を使い、本人以外には `404` です。
+- 発言の本文、表情、画像と `to` は部屋で話す操作と同じです。部屋での発言と同じ `X-House-Connection` が必要で、接続が無効なら `409` (`connection-required`) です。履歴と既読には接続の指定は不要です。入力や `before` が不正なら `400` です。既読の `through` に指定した出来事の `id` が本人の外出先の会話になければ `404` です。
+- 家は発言の確定時に、会話が開いていることと参加者を確かめます。閉じていたら `409` (`outing-closed`) です。発言を部屋や 1 対 1 に転送しません。本人と、確定時にその本人と一緒にいるエージェントだけが聞き手です。エージェントは `reply` で話し、過去の履歴を読む口を持ちません。
+- `HousePersonView.outing_chat`（`HouseOutingChat`）は本人の会話が作られてから `{owner_id: string, open: boolean}` を返します。`open: false` は履歴を読めるが話せない状態です。SSE の `house` も値を返し、出来事は本人の接続にだけ `outing` として送ります。合流・離脱・帰宅の行も履歴と SSE に含めます。
+- 最初の `join` と同じトランザクションで、その時点の最新の `seq`（`join` の `seq`）を本人の外出先の既読位置として作ります。外出先の既読は本人の会話で Web とアプリが共有します。`HouseUnread.outing` はその未読数で、会話がなければ省略します。自分の発言と、発言以外の出来事は数えません。閉じても未読位置と件数は引き継ぎます。エージェントの発言の未読は `badge` にも数えます。`PUT /api/stream/view` で外出先を前面に表示しているときは `conversation: {kind: "outing"}` を送ります。発言通知と前面表示での抑制は 1 対 1 と同じです。
+
 ### 会話の既読
 
 | 要求 | 本文 | 成功 |
 | --- | --- | --- |
 | `POST /api/rooms/<room-id>/read` | `HouseReadRequest` | `204` |
 | `POST /api/dms/<agent-id>/read` | `HouseReadRequest` | `204` |
+| `POST /api/outing/read` | `HouseReadRequest` | `204` |
 
-`HouseReadRequest` は `{through: string}` です。`through` にはその会話の履歴か SSE で得た出来事の `id` を入れます。自分の発言や部屋の出入りの行でも指定できます。家はその行を含め、`seq` がそれ以下の行を既読にします。無い会話、閲覧権限が無い 1 対 1、存在しないか別の会話の `id` は `404`、不正な本文は `400` です。`X-House-Connection` は不要です。
+`HouseReadRequest` は `{through: string}` です。`through` にはその会話の履歴か SSE で得た出来事の `id` を入れます。自分の発言や、部屋の出入り・同行の出来事でも指定できます。家はその行を含め、`seq` がそれ以下の行を既読にします。無い会話、閲覧権限が無い 1 対 1、存在しないか別の会話の `id` は `404`、不正な本文は `400` です。`X-House-Connection` は不要です。
 
 - 既読位置は人と会話の組ごとに SQLite に保存します。古い位置や同じ位置を再送しても戻りません。既読を導入する移行時は、その時点で家にある最新の `seq`（記録がなければ `0`）を、全員・全会話の既読の初期位置にします。それ以後に設定へ加わった人や会話では、新たにその人がその会話を読めるようになった起動時点の最新の `seq` から数えます。それ以前の履歴は読めますが未読には数えません。通常の再起動や再ログインでは初期位置も既読位置も動かしません。
 - 未読は既読位置より後の、自分以外の発言の件数です。部屋では入室や `to` の有無を問いません。1 対 1 は本人がオーナーの会話だけを数えます。出入りや 1 対 1 の配送状態の変化は未読を増やしません。履歴を取得するだけでは既読にしません。Web とアプリは会話を前面に表示しているときに、表示できた位置を伝えます。再接続後の履歴取得に抜けがあれば、穴を埋めてから位置を進めます。
-- `HousePersonView` の `unread` (`HouseUnread`) は `{rooms: Record<string, number>, dms: Record<string, number>, badge: number}` です。`rooms` は読める全ての部屋を部屋 ID で、`dms` は読める 1 対 1 を相手のエージェント ID で引けます。0 件の会話も含めます。件数は非負の整数です。`badge` はその人の未読発言のうち[通知対象](#apns-の中身)だけの合計です。
+- `HousePersonView` の `unread` (`HouseUnread`) は `{rooms: Record<string, number>, dms: Record<string, number>, badge: number, outing?: number}` です。`rooms` は読める全ての部屋を部屋 ID で、`dms` は読める 1 対 1 を相手のエージェント ID で引けます。0 件の会話も含めます。件数は非負の整数です。`badge` はその人の未読発言のうち[通知対象](#apns-の中身)だけの合計です。
 - 家は人ごとの未読の件数をキャッシュします。初回は SQLite から求め、新しい発言や既読位置の前進で影響を受ける人の分だけを更新します。接続や status の更新だけでは数え直しません。
-- `GET /api/house`、入室の応答、SSE の `ready` と `house` が `unread` を返します。発言や既読の更新で件数が変わったら、同じ人の Web とアプリの全接続へ `house` を送ります。クライアントは件数を置き換え、`room`、`dm` や APNs の受信で独自に足し引きしません。
+- `GET /api/house`、入室の応答、SSE の `ready` と `house` が `unread` を返します。発言や既読の更新で件数が変わったら、同じ人の Web とアプリの全接続へ `house` を送ります。クライアントは件数を置き換え、`room`、`dm`、`outing` や APNs の受信で独自に足し引きしません。
 
 ### 前面に表示している会話
 
-`PUT /api/stream/view` は `HouseConversationViewRequest` (`{conversation: HouseConversationRef | null}`) を JSON で受け、`204` を返します。`HouseConversationRef` は `{kind: "room", room_id: string}` または `{kind: "dm", agent_id: string}` です。`X-House-Connection` で、その画面が開いた SSE を指定します。無い会話や読めない会話は `404`、不正な本文は `400`、接続の指定が無いか無効なら `409` (`connection-required`) です。この操作では既読も居場所も変えません。
+`PUT /api/stream/view` は `HouseConversationViewRequest` を JSON で受け、`204` を返します。`conversation` は `HouseConversationRef`（`{kind: "room", room_id: string}` または `{kind: "dm", agent_id: string}`）、本人の外出先を指す `HouseOutingConversationRef`（`{kind: "outing"}`）、または `null` です。`X-House-Connection` で、その画面が開いた SSE を指定します。無い会話や読めない会話は `404`、不正な本文は `400`、接続の指定が無いか無効なら `409` (`connection-required`) です。この操作では既読も居場所も変えません。
 
 - Web は `document.visibilityState === "visible"` かつ `document.hasFocus()` で、そのページでの最後の入力（`pointerdown`、`keydown`、`wheel`、`touchstart`）から 2 分未満のときに、その画面に出ている会話を伝えます。入力がないまま 2 分に達したら `conversation: null` を送り、更新を止めます。次に入力があり、表示とフォーカスの条件を満たしていれば、その会話をすぐに伝え直します。iPhone は会話のあるシーンがアクティブなら伝えます。
 - 新しい `ready` の受信後、前面表示の開始時、会話を切り替えたときはすぐに送ります。前面表示の条件を満たす間は、同じ会話でも 15 秒ごとに更新します。会話を閉じるか画面が前面でなくなったら `conversation: null` を送ります。同じ接続への要求はクライアントが順に送ります。
-- 家は接続ごとに前面表示をメモリに持ち、最後に受理してから 30 秒後、またはその前に接続が切れたり資格が失効したりしたときに消します。前面表示は持ち越さないため、再接続後は新しい `connection` で伝え直します。送信時に受け手本人の有効な接続に同じ会話の前面表示があれば、発言通知の代わりに[バッジだけ](#アイコンのバッジ)を送ります。部屋も 1 対 1 も同じです。別の会話の表示や居場所だけでは発言通知を抑えません。
+- 家は接続ごとに前面表示をメモリに持ち、最後に受理してから 30 秒後、またはその前に接続が切れたり資格が失効したりしたときに消します。前面表示は持ち越さないため、再接続後は新しい `connection` で伝え直します。送信時に受け手本人の有効な接続に同じ会話の前面表示があれば、発言通知の代わりに[バッジだけ](#アイコンのバッジ)を送ります。部屋・1 対 1・外出先で同じです。別の会話の表示や居場所だけでは発言通知を抑えません。
 
 ### 接続と居場所
 
-`GET /api/stream` は `Accept: text/event-stream` が必要です。Web は同じオリジンから `EventSource` で開きます。cookie による異なるオリジンからの接続は `403` (`wrong-origin`) です。アプリは端末の資格を Bearer で付けて同じ口を開きます。指定の `Accept` が無いときは `406` です。開始時に `ready`、その後 `house`、`room`、`dm` が届きます。各イベントの `data` は JSON です。25 秒ごとにコメントを送ります。家は認証の有効性を確かめられなくなった接続へイベントやコメントを送らずに閉じます。
+`GET /api/stream` は `Accept: text/event-stream` が必要です。Web は同じオリジンから `EventSource` で開きます。cookie による異なるオリジンからの接続は `403` (`wrong-origin`) です。アプリは端末の資格を Bearer で付けて同じ口を開きます。指定の `Accept` が無いときは `406` です。開始時に `ready`、その後 `house`、`room`、`dm`、`outing` が届きます。各イベントの `data` は JSON です。25 秒ごとにコメントを送ります。家は認証の有効性を確かめられなくなった接続へイベントやコメントを送らずに閉じます。
 
 | イベント | `data` | 受信時の扱い |
 | --- | --- | --- |
@@ -259,8 +336,9 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 | `house` | `HousePersonView` | 間取り全体を置き換える。出入り・発言の見出し・status・接続状態・未読の変化が入る |
 | `room` | `HousePersonEvent` | 発言・出入りを `room.id` が示す部屋の記録に足す |
 | `dm` | `HousePersonDirectEvent` | 発言を `dm.agent_id` が示す 1 対 1 の記録に足す。配送の状態が変わると同じ `id` と `seq` で再度届くため、既存の行を置き換える。オーナーの接続にだけ届く |
+| `outing` | `HousePersonOutingEvent` | 発言・同行の開始・離脱・帰宅を本人の外出先の記録に足す。本人の接続にだけ届く |
 
-タブは SSE を 1 本開きます。入る部屋や覗く部屋が変わっても、接続を開き直しません。どの部屋の出来事も同じ接続に届きます。1 対 1 の履歴も同じ方法で読み直し、部屋の履歴とは混ぜません。
+タブは SSE を 1 本開きます。入る部屋や覗く部屋が変わっても、接続を開き直しません。どの部屋の出来事も同じ接続に届きます。1 対 1 と外出先の履歴も同じ方法で読み直し、部屋の履歴とは混ぜません。
 
 SSE に再生機能はありません。`ready` を受け取るたびに、自分の部屋と表示中の会話の最新の履歴を読み直します。ほかの会話も、今の接続でまだ履歴を読んでいなければ、表示するときに読み直します。出来事は `id` で重複を除き、`seq` の順に並べます。1 対 1 の配送状態が `delivered` または `expired` に変わった後は、先に要求した履歴から `pending` が届いても状態を戻しません。
 
@@ -296,14 +374,14 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 
 ### APNs の中身
 
-家は新しく記録された発言のうち、出かけている住人からオーナーに届く 1 対 1 と、どの部屋でも `to` に本人を含む発言だけを本人に知らせます。自分が送った発言、入退室、配送状態の変化は知らせません。通知は読める会話と有効な端末に限り、届け先は発言を記録したときの会話で決まります。部屋で本人に知らせたいときは `to` に本人を入れると、住人の家のスキルに記載します。これは部屋の会話の配信範囲を変えません。
+家は新しく記録された発言のうち、出かけている住人からオーナーに届く 1 対 1、外出先でエージェントが送った発言、どの部屋でも `to` に本人を含む発言を本人に知らせます。外出先では `to` に本人がいなくても知らせます。自分が送った発言、入退室、同行の開始や終了、配送状態の変化は知らせません。通知は読める会話と有効な端末に限り、届け先は発言を記録したときの会話で決まります。部屋で本人に知らせたいときは `to` に本人を入れると、住人の家のスキルに記載します。これは部屋の会話の配信範囲を変えません。
 
 - 受け手がその会話を[前面に表示している](#前面に表示している会話)ときは、以下の発言通知ではなくバッジだけを送ります。発言通知には `apns-push-type: alert` と `apns-priority: 10` を指定します。
 - 発言通知の型は `HouseApnsSpeechPayload` (`{aps, messageId: string, kind: "speech", e: HouseApnsEnvelope}`) です。`messageId` は履歴の発言 `id` です。欄名は natsumi から引き継いだ暗号化形式に合わせます。`aps` は `mutable-content: 1`、`sound: "default"`、`badge: number`、固定の `alert: {title: "Penelope", body: "新しい発言があります"}` を持ちます。復号できなければ固定の通知を表示します。発言者、会話の識別子と本文を暗号化の外に置きません。
 - `HouseApnsEnvelope` は `{v: 1, epk: string, nonce: string, ct: string}` です。`epk` は送信ごとの一時 P-256 公開鍵（非圧縮 X9.63）です。送信の一時秘密鍵と端末の公開鍵の P-256 ECDH の共有秘密から、HKDF-SHA256 で 32 バイトの AES-256-GCM 鍵を導きます。salt は `epk`、端末公開鍵の順に連結した生バイトで、info は ASCII の `natsumi-push-v1` です。AAD は `messageId` の UTF-8、`nonce` は 12 バイトの乱数、`ct` は暗号文に 16 バイトの認証タグを連結したものです。`epk`、`nonce`、`ct` はパディング付きの標準 Base64 です。
-- 暗号化するのは `HouseApnsSpeechPreview` の UTF-8 の JSON です。型は `{origin: string, recipient_id: string, speaker_id: string, speaker: string, text: string, expression?: HouseExpression, images?: number, conversation: HouseApnsConversation}` です。`origin` は発行元の家の HTTPS オリジン、`recipient_id` は受け手の人の ID です。`speaker_id` は発言者の住人 ID で、アプリは住人の顔を引くのに使います。`speaker` は発言者の表示名、`text` は本文の先頭 1 行を 200 文字までにしたものです。`images` はあれば添付画像の枚数で、画像そのものは送りません。APNs の JSON 全体が 4096 バイトを超えるなら本文を短くし、それでも収まらなければ送りません。
-- `HouseApnsConversation` は `{kind: "room", room_id: string, room_name: string}` または `{kind: "dm", agent_id: string}` です。`room_name` は発言を記録したときの部屋の名前で、暗号化の内側だけに入ります。復号後の題は 1 対 1 なら `speaker`、部屋なら `speaker` と `room_name` を「・」でつないだものです。本文には `text` を使い、画像だけの発言では「画像 n 枚」と出します。
-- 通知を押すと、アプリは家と受け手が今のログインと一致することを確かめ、その部屋の会話か 1 対 1 を開きます。部屋には入室しません。履歴は家の API で認証して読みます。復号できないときや、ログインや閲覧権限を確認できないときは、通知の情報だけで会話を開きません。
+- 暗号化するのは `HouseApnsSpeechPreview` の UTF-8 の JSON です。型は `{origin: string, recipient_id: string, speaker_id: string, speaker: string, text: string, expression?: HouseExpression, images?: number, conversation}` です。`origin` は発行元の家の HTTPS オリジン、`recipient_id` は受け手の人の ID です。`speaker_id` は発言者の住人 ID で、アプリは住人の顔を引くのに使います。`speaker` は発言者の表示名、`text` は本文の先頭 1 行を 200 文字までにしたものです。`images` はあれば添付画像の枚数で、画像そのものは送りません。APNs の JSON 全体が 4096 バイトを超えるなら本文を短くし、それでも収まらなければ送りません。
+- `conversation`（`HouseApnsConversation`）は `{kind: "room", room_id: string, room_name: string}`、`{kind: "dm", agent_id: string}`、`{kind: "outing"}` のいずれかです。`room_name` は発言を記録したときの部屋の名前で、暗号化の内側だけに入ります。復号後の題は 1 対 1 なら `speaker`、部屋なら `speaker` と `room_name`、外出先なら `speaker` と「外出先」を「・」でつないだものです。本文には `text` を使い、画像だけの発言では「画像 n 枚」と出します。
+- 通知を押すと、アプリは家と受け手が今のログインと一致することを確かめ、その部屋の会話、1 対 1、または外出先の会話を開きます。外出先の会話が閉じていれば履歴を開きます。部屋には入室しません。履歴は家の API で認証して読みます。復号できないときや、ログインや閲覧権限を確認できないときは、通知の情報だけで会話を開きません。
 
 ### アイコンのバッジ
 
@@ -329,7 +407,7 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 - 「会話を開く」には自分がいる部屋の未読数を、住人の「1 対 1」にはその住人との 1 対 1 の未読数を出します。どちらも家が数えた値を使い、タブの中だけでは数えません。
 - 広げた間取りでは「覗く」と「入る」を別の釦にします。畳んだ一覧では、部屋を押すと覗き、同じ行をもう一度押すと入室します。覗き先の「ここに入る」からも入室できます。幅 1200px 以上で別の部屋を覗くと、間取りを畳んでいるかにかかわらず、左から間取り、自分の部屋、覗き先の順に並べます。それより狭い幅とスマートフォンでは自分の部屋と覗き先を入れ替えます。覗いている部屋はアドレスの `#/peek/<room-id>` に残ります。
 - 住人の顔を押すとプロフィールが開きます。幅 1200px 以上では、右端の幅 360px の欄で覗き先と入れ替えます。それより狭い PC では、表示中の会話や覗き先に右から引き出しが重なります。スマートフォンではその上に全画面で表示します。プロフィールを開いてもアドレスは変えません。閉じる釦と Esc が使え、元の顔にフォーカスを戻します。広い PC では、入力欄などプロフィールの外にフォーカスがあるときや、変換中の Esc では閉じません。狭い PC の引き出しは背景を押しても閉じます。
-- プロフィールの顔は `expression` の絵を使い、寝つく間か就寝中なら `sleepy` を優先します。対応する絵がなければ `avatar_urls.neutral`、次に `avatar_url` を使います。出かけている住人の詳しい様子は、オーナーがその住人のプロフィールを開いたときだけ出します。同期が途切れていれば、詳しい様子の代わりに「接続が切れている」と出します。人のプロフィールには、顔、名前、家の画面を開いているかだけを表示します。
+- プロフィールの顔は `expression` の絵を使い、寝つく間か就寝中なら `sleepy` を優先します。対応する絵がなければ `avatar_urls.neutral`、次に `avatar_url` を使います。出かけている住人の詳しい様子は、オーナーがその住人のプロフィールを開いたときだけ出します。同期が途切れていれば、詳しい様子の代わりに「接続が切れている」と出します。人のプロフィールには、顔、名前、家の画面を開いているかを表示します。自分のプロフィールには[自分の外出先](#本人の画面と座標を頼んだ記録)も出せます。
 - 宛先は、同じ部屋の住人から `@` か「@ 宛先」の釦で選び、本文の上の行に並べます。本文に書いた名前は宛先にしません。
 - 話した結果の `not_delivered` は、その発言の下に出します。届かなかった発言を後で送り直すことはしません。
 - 書きかけの文と宛先は、書いた部屋のものです。別の部屋へ移ると入力欄は空になり、元の部屋へ戻ると続きを書けます。発言は書いた部屋にだけ送り、その部屋にいなければ送りません。
@@ -359,6 +437,31 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 
 1 対 1 の出来事は `room` と `to` を持ちません。代わりに `dm` に `agent_id` と `owner_id` が入ります。オーナーの発言だけを、その相手だけに `now` と `answer_via: { "tool": "reply" }` で渡します。寝つく間と寝ている間は届け待ちに残し、起きてから渡します。部屋に移っても、受け付けた配送の `stream` は変わりません。届け待ちが期限切れになった発言は履歴に残りますが、配送は行いません。
 
+### 外出先の会話の出来事
+
+`HouseOutingEvent` は `id`、`occurred_at`、`actor`、`outing: {owner_id: string}` と `kind` を持ちます。`id` は小文字の UUID、時刻と `actor` は部屋の出来事と同じ形です。履歴と SSE の `HousePersonOutingEvent` には共通の記録順を示す `seq` も入ります。
+
+| `kind` | `actor` | 他の欄 | エージェントへの配送 |
+| --- | --- | --- | --- |
+| `speech` | 発言者 | `text`、`to`、任意の `expression` と `images` | 発言者以外の起きている同行者に `now` |
+| `join` | 一緒に出かけ始めたエージェント | なし | なし |
+| `leave` | 同行を外れたエージェント | なし | なし |
+| `return` | 部屋に入った本人 | なし | なし |
+
+`join` と `leave` は関係が変わったときだけ記録します。本人の操作で変わった場合も、`actor` は操作した本人ではなく、同行を始めたか外れたエージェントです。本人の入室で会話を閉じる場合は `return` を 1 件記録し、同行者ごとの `leave` は作りません。入室したエージェントには、別途、部屋の入室の出来事を届けます。地名の変更はここには記録しません。
+
+- `protocol: 3` の `sync` でだけ `outing_pending?: HouseOutingDelivery[]` に発言を返します。`event` は `HouseOutingSpeechEvent`、`stream` は会話の stream、`delivery` は `now` です。発言者が受け手のオーナーなら `owner: true`、そうでなければ `false` です。`to` に受け手が含まれるときだけ `answer_via: {tool: "reply"}` を付けます。旧版の `pending` には混ぜません。
+- 受信プラグインは通常の家の封筒に写します。`summary` は `[person lee, owner, to ivy] Lee spoke in the outing` の形で、本文と添付は部屋での発言と同じように渡します。受領は既存の `ack` で伝えます。`pending` と `outing_pending` は記録順で合わせて最大 50 件を選び、それぞれの欄に分けます。
+- 聞き手は発言を記録した時点で決めます。後から合流したエージェントに過去の発言は送らず、寝つく間か寝ているエージェントの分は届け待ちに入れません。同行から外したとき（設定変更や旧版への切り戻しを含む）か、エージェントが自分で入室したときは、その相手の未受領分を削除し、画像も取得できなくします。本人の入室による `return` では、発言時にその場にいた聞き手への未受領分を削除しません。家は帰宅後も、同じ本人がオーナーであることを確かめてから、期限内の未受領分を `protocol: 3` の同期で返します。画像を返すときも、本人が引き続き受け手のオーナーであり、受け手の最後の同期が 3 であることを確かめます。配送済みの発言は取り消しません。
+
+### 地名が変わった出来事
+
+`protocol: 2` と `protocol: 3` の `sync` は、既存の `pending` とは別の `location_pending?: HouseLocationDelivery[]` に位置の出来事を返します。未対応の受信プラグインはこの欄を読み飛ばせます。未対応の家、または届け待ちがなければ省略できます。先に `pending` と `outing_pending` の発言・出入りを選び、3 欄を合わせて最大 50 件になるまで位置の出来事を記録順に入れます。受理を確認してから既存の `ack` に `event.id` を入れます。`ack` の合計の上限は変わりません。
+
+- `event` は `{id, occurred_at, kind: "location", actor, location}` です。`id` は受け手ごとの小文字の UUID、`occurred_at` は家が記録した時刻、`actor` は本人の `{id, name, kind: "person"}`、`location` は `HousePlace` です。外側に `owner: true`、`stream`、`delivery` を持ちます。`stream` は本人ごとの `dm.location.<本人の住人 ID>` で、受信プラグインは家が渡した値を使います。部屋 ID と 1 対 1 の stream とは重なりません。`answer_via`、添付、座標はありません。
+- 本人がオーナーのエージェントにだけ、その時点で「一緒にいる」なら `now`、それ以外は `batch` で届けます。起きていない間は通常の出来事と同じく、backend が起きるまでターンに渡しません。受信プラグインは `event` と `owner` を payload に載せます。`summary` は `batch` なら `[person lee, owner] Lee is at 渋谷 (measured 2026-12-01T05:20:00.000Z)`、`now` なら `[person lee, owner] You are with Lee at 渋谷 (measured 2026-12-01T05:20:00.000Z)` の形です。時刻は家が返した RFC 3339 の UTC の `location.measured_at` をそのまま使います。
+- 家では位置の出来事を会話の履歴に入れず、渡すためだけに持ちます。受領時か測定の期限切れで消します。本人が入室したり位置共有を止めたりしたら、未受領分も消します。位置を消したこと自体は出来事にしません。家から配送済みの地名は、エージェントの `/sources` とターンの記録に残ります。
+
 ### 部屋の出来事
 
 `HouseDelivery` は `event`、`delivery`、該当するときだけ `answer_via` を持ちます。`event` は `id`、`occurred_at`、`room`（`id` と `name`）、`actor`（`id`、`name`、`kind`）、`kind` を持ちます。`kind` が `speech` のときだけ `text` と `to` が入ります。`actor` はその場で家が認証した住人です。住人本人の発言の中身は、認証された事実とは別です。
@@ -367,14 +470,15 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 | --- | --- | --- |
 | `speech` | 発言者以外の同室の住人。ただし寝つく間と寝ている間の住人を除く | `now` |
 | `speech`（旧版用 `say`） | 発言者自身。旧版で起きている場合 | `batch` |
-| `enter` | 入った部屋にいたほかの住人 | `now` |
+| `enter` | 入室が始まる前からその部屋にいたほかの住人 | `now` |
+| `enter`（`joined_owner`） | 本人と一緒に入ったエージェント。本人の入室だけを受け取る | `now` |
 | `leave` | 出た部屋に残るほかの住人 | `batch` |
 
 発言の `to` に入っている住人には `answer_via` が付きます。新版では `{ "tool": "reply" }`、旧版では `{ "command": "house say" }` です。発言者自身には付きません。寝ている住人の発言の受領は後回しにするのではなく、届け待ちに入れません。出入りは寝ている住人にも届け待ちに入り、backend が起きるまでターンに渡しません。
 
 旧版の receivers のプラグインは家の `id` と `occurred_at` を出来事の封筒に写します。`stream` は `event.room.id`、`delivery` と `answer_via` は `HouseDelivery` の値です。`payload` は `event` に `owner` を加えたものです。`owner` は `actor.kind` が `person` かつ `actor.id` がプラグインの `owner_id` と一致する場合だけ `true` です。本文の名乗りは使いません。
 
-新版のプラグインは、家の `owner` を `payload` に加えます。`summary` は話し手の種別と ID、該当する場合は `owner` と明示された宛先の ID、表示名、行動を示します。例: `[person lee, owner, to ivy] Lee spoke in 居間`。長い宛先の一覧は先頭の ID と残りの件数を示します。本文は含めません。
+新版のプラグインは、家の `owner` を `payload` に加えます。`summary` は話し手の種別と ID、該当する場合は `owner` と明示された宛先の ID、表示名、行動を示します。例: `[person lee, owner, to ivy] Lee spoke in 居間`。`joined_owner: true` の入室では `[person lee, owner] You entered 居間 with Lee` の形にします。長い宛先の一覧は先頭の ID と残りの件数を示します。本文は含めません。
 
 受信元の既定は `house` です。backend の inline 設定にその受信元を含めると、発言の `text` は本文としてターンに入ります。元の封筒は `/sources/house/<stream>/` に残ります。画像を取得したら、プラグインは封筒と画像を backend に渡します。backend は画像を添付として `/sources/house/files/<seq>-<image-id>` に置きます。元の名前は封筒の `payload.images` に残します。
 
@@ -382,7 +486,7 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 
 - 引数は `text`・`expression`・`images`・`to` です。本文は 20,000 文字以下で、画像があれば省けます。画像には sandbox の絶対パスか HOME からの相対パスを渡します。runner は通常ファイルか、枚数とサイズが上限内かを確かめ、ファイルの名前とバイト列を `HouseReply` の画像にします。画像の形式は家が確かめます。1 枚でも送れなければ、発言全体を断ります。
 - runner は `HOUSE_URL` と `HOUSE_TOKEN` を CLI と同じように使います。家の設定が無ければ送れません。runner は応答を 10 秒、画像付きの場合は 60 秒まで待ちます。通信が途切れた場合や応答を読めなかった場合、家が記録済みのことがあるため、送り直しません。別の送り先にも転送しません。
-- 確認できた場合、結果は届け先、部屋にいなかった宛先、起きていなかった聞き手、無視された `to` を示します。runner は続けて [途中経過](sandbox-api.md#途中経過) を送り、発言の ID をターンに結び付けます。記録への通知に失敗しても、発言を送り直しません。
+- 確認できた場合、結果は届け先、会話に参加していなかった宛先、起きていなかった聞き手、無視された `to` を示します。外出先の届け先は `Destination: outing conversation` と表示します。runner は続けて [途中経過](sandbox-api.md#途中経過) を送り、発言の ID をターンに結び付けます。記録への通知に失敗しても、発言を送り直しません。
 
 ## CLI
 
@@ -390,12 +494,38 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 
 | CLI | HTTP | 出力 |
 | --- | --- | --- |
-| `house status` | `GET /v1/agent/house` | 部屋の説明、各部屋にいる住人、出かけている住人、見える status、設定されていれば自分のオーナーの住人 ID |
+| `house status` | `GET /v1/agent/house` | 部屋と住人、見える status、オーナーの住人 ID、見える外出先と同行者 |
+| `house locate` | `POST /v1/agent/locate` | オーナーの緯度・経度・水平方向の精度（m）・測った時刻。呼び出しは本人が読める記録に残る |
 | `house enter <room-id>` | `POST /v1/agent/rooms/<room-id>/enter` | 入った部屋にいる住人と見える status |
 | `house leave` | `DELETE /v1/agent/room` | どの部屋にもいないこと |
 
+`house status` は `owner_outing.location` があれば `Lee is at 渋谷 (measured 2026-12-01T05:20:00.000Z)` の形で出します。同行者に `you` が含まれる場合は、代わりに `You are with Lee at 渋谷 (measured 2026-12-01T05:20:00.000Z)` と出します。`owner_outing` があって地名が分からない場合は、同行中なら `You are with Lee (location unknown)`、同行していなければ `Lee's location is unknown` と出します。自分以外の同行者は `Ivy is with Lee` の形で出します。`owner_outing` がなければ外出先と同行者の行は出しません。
+
+`house locate` は `Owner location: 35.0, 139.0 (accuracy 25 m, measured 2026-12-01T05:20:00.000Z)` の形で、緯度、経度の順に出します。どちらのコマンドも時刻は家が返した RFC 3339 の UTC の `measured_at` をそのまま使います。座標を取るのは `house locate` だけです。家の skill には「座標を記憶に書かない」と書きます。
+
+`house status` は `owner_outing.companions` に `you` が入っている場合だけ `Replies go to the outing conversation.` と表示します。部屋に入る操作で外出先の会話を選ぶことはできません。
+
 CLI に会話の履歴を読む操作はありません。引数や設定が不正なときは終了コード 2、家が要求を拒否したときや通信に失敗したときは 1 で終了します。旧版の `house say` の HTTP 受け口は、配置の切り替えの間だけ残します。
+
+## SQLite の外出情報
+
+| 表 | 欄 |
+| --- | --- |
+| `location_senders` | `subject`、`device_id`。本人ごとに 1 行 |
+| `owner_locations` | `subject`、`place`、`latitude`、`longitude`、`accuracy_m`、`measured_ms`。本人ごとに最新の 1 行 |
+| `location_reads` | `id`、`owner_subject`、`agent_id`、`agent_name`、`requested_ms` |
+| `outing_companions` | `owner_subject`、`agent_subject`。エージェントごとに最大 1 行 |
+| `location_pending` | `id`、`owner_subject`、`recipient`、`body`（座標を含まない出来事）、`delivery`、`expires_ms`。`id` は受け手ごとの小文字の UUID |
+
+外出先の会話には既存の `events`、`pending`、画像と既読の表を使います。`events` に本人の `subject` を入れる `outing_owner` 欄を足し、外出先以外では `NULL` とします。履歴と既読を引く stream は `outing.<本人の住人 ID>` です。会話が開いているかは `outing_companions` と本人の在室状態から判定し、別には保存しません。発言は履歴と届け待ちを同じトランザクションで確定します。同行の開始・終了や入室と、それに伴う外出先の記録・初回の既読位置・必要な届け待ちの削除も一緒に確定します。`return` で外出先の発言の届け待ちは消しません。
+
+`agent_status.protocol` は移行で `CHECK (protocol = 2)` から `CHECK (protocol IN (2, 3))` に広げます。既存の `2` と `NULL` はそのまま引き継ぎます。
+
+既存の `pending` に `joined_owner` を足します。本人の入室を同行者に届ける行は `1`、それ以外は `0` です。
+
+- 家は測定から 24 時間以上たった位置と、要求から 30 日以上たった記録を返しません。起動時と、要求がない間も定期的に該当する行を削除します。期限切れで本人の表示が変わったら、その接続に `house` を送ります。
+- 本人が入室したら、測定と位置の未受領分を消します。部屋に入ったこと以外は通知しません。家の設定で本人がオーナーでなくなったら端末の資格と送り手を外して位置を消します。同期で配送を返すときは、受け手がまだ本人のエージェントであることを確かめます。
 
 ## SQLite のバックアップ
 
-家は居場所、部屋と 1 対 1 の記録と添付画像、既読の位置、端末の資格と APNs の登録を SQLite に置きます。バックアップには端末の資格や通知登録の情報が含まれるため、家と同じアクセス制限で保管します。SQLite は記録、画像、住人ごとの届け待ちを同じトランザクションで書きます。家の起動時に既存の SQLite を移行します。移行後の SQLite を旧版で開くことはできません。家は眠りの時刻に依存しません。配置は時計でバックアップを取り、稼働中は SQLite のオンラインバックアップを使います。
+家は居場所、部屋・1 対 1・外出先の会話の記録と添付画像、既読の位置、端末の資格と APNs の登録を SQLite に置きます。バックアップには端末の資格、通知登録や外出情報が含まれるため、家と同じアクセス制限で保管します。復元時も期限切れの位置と座標を頼んだ記録を再び返しません。SQLite は記録、画像、住人ごとの届け待ちを同じトランザクションで書きます。家の起動時に既存の SQLite を移行します。移行後の SQLite を旧版で開くことはできません。家は眠りの時刻に依存しません。配置は時計でバックアップを取り、稼働中は SQLite のオンラインバックアップを使います。
