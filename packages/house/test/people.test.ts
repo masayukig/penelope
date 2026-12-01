@@ -7,8 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
 import type {
-  HouseAgentStatus, HouseAppDevicesResponse, HouseConversationSyncResult, HouseDirectHistory, HouseHistory, HousePersonDirectEvent, HousePersonEvent, HousePersonView,
-  HouseReplyResult, HouseSpeechResult, HouseStreamReady, HouseSyncResult, HouseView,
+  HouseAgentStatus, HouseAppDevicesResponse, HouseConversationSyncResult, HouseDirectHistory, HouseHistory, HouseLocationSender, HouseLocationUpload,
+  HousePersonDirectEvent, HousePersonEvent, HousePersonView, HouseReplyResult, HouseSpeechResult, HouseStreamReady, HouseSyncResult, HouseView,
 } from "@penelope/contract";
 import type { SenderCheck } from "@penelope/service-account-auth";
 
@@ -466,10 +466,13 @@ test("device use is recorded only for successful requests and at most once every
   const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
   const web = await house.signIn();
   const app = await house.signInApp(" My iPhone ");
-  const devices = async () => (await (await web.call("/api/app/devices")).json() as { devices: { id: string; name: string; created_at: string; last_used_at: string | null }[] }).devices;
+  const devices = async () => (await (await web.call("/api/app/devices")).json() as HouseAppDevicesResponse).devices;
   assert.equal((await app.call("/api/rooms/unknown/history")).status, 404);
   const [device] = await devices();
-  assert.deepEqual(device, { id: device!.id, name: "My iPhone", created_at: "2026-11-27T10:00:00.000Z", last_used_at: null });
+  assert.ok(device);
+  assert.deepEqual(device, {
+    id: device.id, name: "My iPhone", created_at: "2026-11-27T10:00:00.000Z", last_used_at: null, location_sender: false,
+  });
   house.advance(60_000);
   await app.view();
   house.advance(299_999);
@@ -552,6 +555,342 @@ test("a device survives restart but is permanently revoked when its person stops
   await third.close();
   const fourth = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
   assert.equal((await fourth.request("/api/house", headers)).status, 401);
+});
+
+const senderPath = "/api/app/location/sender";
+const locationPath = "/api/app/location";
+const readsPath = "/api/location/reads";
+const measured = "2026-11-27T10:00:00.000Z";
+const fix: HouseLocationUpload = { place: "Harbor", latitude: 35, longitude: 139, accuracy_m: 25, measured_at: measured };
+const day = 24 * 60 * 60_000;
+
+test("location writes require a device credential", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const web = await house.signIn();
+  for (const { path, method, body } of [
+    { path: senderPath, method: "PUT" }, { path: senderPath, method: "DELETE" }, { path: locationPath, method: "PUT", body: fix },
+  ]) {
+    const result = await web.call(path, method, undefined, body);
+    assert.equal(result.status, 403);
+    assert.deepEqual(await result.json(), { error: "wrong-credential" });
+  }
+});
+
+test("a location upload with no selected sender returns a conflict with no sender", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  const result = await phone.call(locationPath, "PUT", undefined, fix);
+  assert.equal(result.status, 409);
+  assert.deepEqual(await result.json(), { error: "not-location-sender", sender: null });
+});
+
+test("a different phone's location upload reports the selected sender without replacing the fix", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp("Travel iPhone");
+  const other = await house.signInApp("Spare iPhone");
+  const selected = await phone.call(senderPath, "PUT");
+  assert.equal(selected.status, 200);
+  const { id } = await selected.json() as HouseLocationSender;
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+
+  house.advance(1_000);
+  const result = await other.call(locationPath, "PUT", undefined, { ...fix, place: "Other pier", measured_at: "2026-11-27T10:00:01Z" });
+  assert.equal(result.status, 409);
+  assert.deepEqual(await result.json(), { error: "not-location-sender", sender: { id, name: "Travel iPhone" } });
+  assert.deepEqual((await phone.view()).location_sharing?.outing?.location, { place: "Harbor", measured_at: measured });
+});
+
+test("switching the sender keeps the last fix", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const first = await house.signInApp();
+  const second = await house.signInApp("Second iPhone");
+  assert.equal((await first.call(senderPath, "PUT")).status, 200);
+  assert.deepEqual(await (await first.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+
+  assert.equal((await second.call(senderPath, "PUT")).status, 200);
+  assert.deepEqual((await second.view()).location_sharing?.outing?.location, { place: "Harbor", measured_at: measured });
+});
+
+test("a request to deselect from another phone leaves sharing unchanged", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp("Travel iPhone");
+  const other = await house.signInApp("Spare iPhone");
+  const selected = await phone.call(senderPath, "PUT");
+  assert.equal(selected.status, 200);
+  const { id } = await selected.json() as HouseLocationSender;
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+
+  assert.equal((await other.call(senderPath, "DELETE")).status, 204);
+  assert.deepEqual((await phone.view()).location_sharing, {
+    sender: { id, name: "Travel iPhone" }, is_sender: true,
+    outing: { location: { place: "Harbor", measured_at: measured }, companions: [] },
+  });
+});
+
+test("deselecting the sender stops sharing immediately", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  assert.equal((await phone.call(senderPath, "PUT")).status, 200);
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+
+  assert.equal((await phone.call(senderPath, "DELETE")).status, 204);
+  assert.deepEqual((await phone.view()).location_sharing, { sender: null, is_sender: false, outing: { location: null, companions: [] } });
+});
+
+test("the device list marks only the current sender", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const web = await house.signIn();
+  const first = await house.signInApp("First iPhone");
+  const second = await house.signInApp("Second iPhone");
+  assert.equal((await first.call(senderPath, "PUT")).status, 200);
+  assert.equal((await second.call(senderPath, "PUT")).status, 200);
+
+  const { devices } = await (await web.call("/api/app/devices")).json() as HouseAppDevicesResponse;
+  assert.deepEqual(devices.map(({ name, location_sender }) => [name, location_sender]), [["Second iPhone", true], ["First iPhone", false]]);
+});
+
+test("each SSE connection sees sender status for its own credential", { timeout: 5_000 }, async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const first = await house.signInApp();
+  const second = await house.signInApp("Second iPhone");
+  const web = await house.signIn();
+  assert.equal((await first.call(senderPath, "PUT")).status, 200);
+  const firstStream = await first.stream();
+  const secondStream = await second.stream();
+  const webStream = await web.stream();
+  assert.equal(firstStream.ready.house.location_sharing?.is_sender, true);
+  assert.equal(secondStream.ready.house.location_sharing?.is_sender, false);
+  assert.equal(Object.hasOwn(webStream.ready.house.location_sharing!, "is_sender"), false);
+
+  assert.equal((await second.call(senderPath, "PUT")).status, 200);
+  assert.equal((await firstStream.next<HousePersonView>("house")).location_sharing?.is_sender, false);
+  assert.equal((await secondStream.next<HousePersonView>("house")).location_sharing?.is_sender, true);
+  const updated = await webStream.next<HousePersonView>("house");
+  assert.equal(updated.location_sharing?.sender?.name, "Second iPhone");
+  assert.equal(Object.hasOwn(updated.location_sharing!, "is_sender"), false);
+});
+
+test("an owner's house view discloses only their own place and measurement time", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "sam" }, appOrigin);
+  const phone = await house.signInApp("Travel phone");
+  assert.equal((await phone.call(senderPath, "PUT")).status, 200);
+  assert.equal((await phone.call(locationPath, "PUT", undefined, fix)).status, 200);
+  const web = await house.signIn();
+  const other = await house.signIn("sam");
+  assert.deepEqual((await web.view()).location_sharing?.outing, { location: { place: "Harbor", measured_at: measured }, companions: [] });
+  const otherView = await other.view();
+  assert.deepEqual(otherView.location_sharing, { sender: null, outing: { location: null, companions: [] } });
+  assert.doesNotMatch(JSON.stringify(otherView), /Harbor|Travel phone/);
+});
+
+test("a non-owner does not get location_sharing in the house view", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const resident = await house.signIn("sam");
+  const result = await resident.call("/api/house");
+  assert.equal(result.status, 200);
+  assert.equal(Object.hasOwn(await result.json(), "location_sharing"), false);
+});
+
+test("entering a room clears the last fix instead of hiding it until departure", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+  const stream = await phone.stream();
+  assert.equal((await stream.enter("living")).status, 200);
+  assert.equal((await phone.view()).location_sharing?.outing, null);
+  assert.equal((await phone.call("/api/room", "DELETE", stream.ready.connection)).status, 204);
+  assert.deepEqual((await phone.view()).location_sharing?.outing, { location: null, companions: [] });
+});
+
+test("an upload while the owner is in a room does not leave a fix", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const stream = await phone.stream();
+  assert.equal((await stream.enter("living")).status, 200);
+  const result = await phone.call(locationPath, "PUT", undefined, fix);
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { kind: "in-room" });
+  assert.equal((await phone.call("/api/room", "DELETE", stream.ready.connection)).status, 204);
+  assert.deepEqual((await phone.view()).location_sharing?.outing, { location: null, companions: [] });
+});
+
+test("a fix from before the last departure stays stale across a restart", async (t) => {
+  const db = databaseFile(t);
+  const first = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await first.signInApp();
+  await phone.call(senderPath, "PUT");
+  const stream = await phone.stream();
+  assert.equal((await stream.enter("living")).status, 200);
+  first.advance(1_000);
+  assert.equal((await phone.call("/api/room", "DELETE", stream.ready.connection)).status, 204);
+  await first.close();
+
+  const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  house.advance(2_000);
+  const earlier = await house.request(locationPath, phone.headers, "PUT", fix);
+  assert.equal(earlier.status, 200);
+  assert.deepEqual(await earlier.json(), { kind: "stale" });
+  const atDeparture = await house.request(locationPath, phone.headers, "PUT", { ...fix, measured_at: "2026-11-27T10:00:01Z" });
+  assert.deepEqual(await atDeparture.json(), { kind: "stored" });
+});
+
+test("a measurement exactly 24 hours old is stale on arrival", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const expired = await phone.call(locationPath, "PUT", undefined, { ...fix, measured_at: "2026-11-26T10:00:00Z" });
+  assert.equal(expired.status, 200);
+  assert.deepEqual(await expired.json(), { kind: "stale" });
+});
+
+test("a measurement cannot replace a fix with an equal or newer timestamp", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, fix)).json(), { kind: "stored" });
+  for (const measured_at of [measured, "2026-11-27T09:59:59Z"]) {
+    const delayed = await phone.call(locationPath, "PUT", undefined, { ...fix, place: "Other pier", measured_at });
+    assert.deepEqual(await delayed.json(), { kind: "stale" });
+  }
+  assert.deepEqual((await phone.view()).location_sharing?.outing?.location, { place: "Harbor", measured_at: measured });
+});
+
+test("an upload with invalid location fields is rejected", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  for (const invalid of [
+    { place: " " }, { place: "a\u2028b" }, { place: "😀".repeat(65) }, { latitude: 91 }, { longitude: -181 }, { accuracy_m: -1 },
+    { measured_at: "2026-11-27" }, { measured_at: "2026-02-30T10:00:00Z" },
+  ]) {
+    const result = await phone.call(locationPath, "PUT", undefined, { ...fix, ...invalid });
+    assert.equal(result.status, 400);
+    assert.deepEqual(await result.json(), { error: "invalid-location" });
+  }
+});
+
+test("an upload more than five minutes ahead is rejected", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const result = await phone.call(locationPath, "PUT", undefined, { ...fix, measured_at: "2026-11-27T10:05:00.001Z" });
+  assert.equal(result.status, 400);
+  assert.deepEqual(await result.json(), { error: "invalid-location" });
+});
+
+test("an upload exactly five minutes ahead uses the receive time", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const accepted = await phone.call(locationPath, "PUT", undefined, { ...fix, measured_at: "2026-11-27T19:05:00+09:00" });
+  assert.deepEqual(await accepted.json(), { kind: "stored" });
+  assert.equal((await phone.view()).location_sharing?.outing?.location?.measured_at, measured);
+});
+
+test("the house strips surrounding whitespace from the uploaded place", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const accepted = await phone.call(locationPath, "PUT", undefined, { ...fix, place: " Harbor " });
+  assert.deepEqual(await accepted.json(), { kind: "stored" });
+  assert.equal((await phone.view()).location_sharing?.outing?.location?.place, "Harbor");
+});
+
+test("revoking the offline sender clears the location on the owner's open stream", { timeout: 5_000 }, async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  const web = await house.signIn();
+  const sender = await (await phone.call(senderPath, "PUT")).json() as HouseLocationSender;
+  assert.equal((await phone.call(locationPath, "PUT", undefined, fix)).status, 200);
+  const stream = await web.stream();
+  assert.equal(stream.ready.house.location_sharing?.outing?.location?.place, "Harbor");
+  assert.equal((await house.request(`/api/app/devices/${sender.id}`, { cookie: web.cookie, origin: appOrigin }, "DELETE")).status, 204);
+  assert.deepEqual((await stream.next<HousePersonView>("house")).location_sharing, { sender: null, outing: { location: null, companions: [] } });
+});
+
+test("an idle house clears the expired fix from the owner's stream", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const house = await open(t, undefined, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  await phone.call(senderPath, "PUT");
+  const stream = await phone.stream();
+  assert.equal((await phone.call(locationPath, "PUT", undefined, fix)).status, 200);
+  assert.equal((await stream.next<HousePersonView>("house")).location_sharing?.outing?.location?.place, "Harbor");
+  house.advance(day);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual((await stream.next<HousePersonView>("house")).location_sharing?.outing, { location: null, companions: [] });
+  house.advance(-1);
+  assert.equal((await phone.view()).location_sharing?.outing?.location, null);
+});
+
+test("startup clears a fix that expired while the house was down", async (t) => {
+  const db = databaseFile(t);
+  const first = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  first.advance(-day);
+  const phone = await first.signInApp();
+  await phone.call(senderPath, "PUT");
+  const sent = await phone.call(locationPath, "PUT", undefined, { ...fix, measured_at: "2026-11-26T10:00:00Z" });
+  assert.deepEqual(await sent.json(), { kind: "stored" });
+  await first.close();
+
+  const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  house.advance(-1);
+  const view = await house.request("/api/house", phone.headers);
+  assert.equal(view.status, 200);
+  const { location_sharing } = await view.json() as HousePersonView;
+  assert.equal(location_sharing?.is_sender, true);
+  assert.deepEqual(location_sharing?.outing, { location: null, companions: [] });
+});
+
+test("coordinate read history returns only the signed-in person's records", async (t) => {
+  const db = databaseFile(t);
+  const house = await open(t, db, undefined, { owner_login: "lee", otherOwner: "sam" }, appOrigin);
+  await house.signIn();
+  const sam = await house.signIn("sam");
+  // L2 writes these records. Seed them directly to exercise the read API.
+  using sqlite = new DatabaseSync(db);
+  const insert = sqlite.prepare("INSERT INTO location_reads (id, owner_subject, agent_id, agent_name, requested_ms) VALUES (?, ?, ?, ?, ?)");
+  insert.run("lee-read", "github:lee", "fern", "Fern", Date.parse(measured));
+  insert.run("sam-read", "github:sam", "ivy", "Ivy", Date.parse(measured));
+
+  assert.deepEqual(await (await sam.call(readsPath)).json(), {
+    reads: [{ agent: { id: "ivy", name: "Ivy", kind: "agent" }, requested_at: measured }],
+  });
+});
+
+test("coordinate read history lists the newest request first", async (t) => {
+  const db = databaseFile(t);
+  const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  const owner = await house.signIn();
+  using sqlite = new DatabaseSync(db);
+  const insert = sqlite.prepare("INSERT INTO location_reads (id, owner_subject, agent_id, agent_name, requested_ms) VALUES (?, ?, ?, ?, ?)");
+  insert.run("new", "github:lee", "fern", "Fern then", Date.parse(measured) - 1);
+  insert.run("old", "github:lee", "fern", "Old name", Date.parse(measured) - day);
+
+  assert.deepEqual(await (await owner.call(readsPath)).json(), { reads: [
+    { agent: { id: "fern", name: "Fern then", kind: "agent" }, requested_at: "2026-11-27T09:59:59.999Z" },
+    { agent: { id: "fern", name: "Old name", kind: "agent" }, requested_at: "2026-11-26T10:00:00.000Z" },
+  ] });
+});
+
+test("coordinate read history expires a request at 30 days", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const db = databaseFile(t);
+  const house = await open(t, db, undefined, { owner_login: "lee" }, appOrigin);
+  const phone = await house.signInApp();
+  using sqlite = new DatabaseSync(db);
+  sqlite.prepare("INSERT INTO location_reads (id, owner_subject, agent_id, agent_name, requested_ms) VALUES (?, ?, ?, ?, ?)")
+    .run("old", "github:lee", "fern", "Fern", Date.parse(measured) - 30 * day + 1);
+  assert.deepEqual(await (await phone.call(readsPath)).json(), {
+    reads: [{ agent: { id: "fern", name: "Fern", kind: "agent" }, requested_at: "2026-10-28T10:00:00.001Z" }],
+  });
+  house.advance(1);
+  assert.deepEqual(await (await phone.call(readsPath)).json(), { reads: [] });
+  t.mock.timers.tick(1_000);
+  house.advance(-1);
+  assert.deepEqual(await (await phone.call(readsPath)).json(), { reads: [] });
 });
 
 test("the house serves the public page as HTML", async (t) => {
