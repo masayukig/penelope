@@ -44,7 +44,7 @@ function connect(t: TestContext, io: Partial<ConnectionIO>, sync: (body: HouseSy
   const activation = config.activations[0];
   assert.ok(activation?.kind === "connection");
   const handle = activation.connection.start({
-    readStatus: async () => awake, deliver: async () => true, log: () => {}, now: () => new Date(),
+    readStatus: async () => awake, deliver: async () => true, log: () => {}, now: () => new Date(), wakeByOwner: async () => "retry",
     setHeartbeatNote: async () => true, clearHeartbeatNote: async () => true, ...io,
   });
   t.after(() => handle.stop());
@@ -71,6 +71,43 @@ test("house sync rereads the current status and the rotated ServiceAccount token
     ["https://house.example.com/v1/agent/sync", "Bearer fake-service-account-rotated", 3, {
       mood: "眠い", sleep: { state: "asleep", wake_at: "2026-11-28T10:00:00Z" }, sleepiness: 100,
     }],
+  ]);
+});
+
+test("the receiver acknowledges an owner wake only after the intake handles it", async (t) => {
+  const wake_at = "2026-11-28T10:00:00Z";
+  const wake_pending = { id: "23643f05-fb4d-47af-b7c8-9a7bdd03fee1", wake_at, expires_at: "2026-11-28T09:00:30Z" };
+  const requests: string[] = [];
+  const connection = connect(t, {
+    now: () => new Date("2026-11-28T09:00:00Z"),
+    readStatus: async () => ({ ...awake, sleep: { state: "asleep", wake_at } }),
+    wakeByOwner: async (request) => { requests.push(request.wake_at); return requests.length === 1 ? "retry" : "woke"; },
+  }, ({ ack }) => ack?.includes(wake_pending.id) ? ok() : Response.json({ protocol: 3, house: { ...house, owner: "lee" }, pending: [], wake_pending }));
+  await setImmediate();
+  await connection.next();
+  assert.deepEqual(connection.requests[1]?.body.ack, []);
+  await connection.next();
+  assert.deepEqual(requests, [wake_at, wake_at]);
+  assert.deepEqual(connection.requests[2]?.body.ack, [wake_pending.id]);
+});
+
+test("a wake retry is logged once until the backend's answer changes", async (t) => {
+  const wake_at = "2026-11-28T10:00:00Z";
+  const wake_pending = { id: "23643f05-fb4d-47af-b7c8-9a7bdd03fee1", wake_at, expires_at: "2026-11-28T09:00:30Z" };
+  const logs: string[] = [];
+  let attempts = 0;
+  const connection = connect(t, {
+    now: () => new Date("2026-11-28T09:00:00Z"),
+    readStatus: async () => ({ ...awake, sleep: { state: "asleep", wake_at } }),
+    wakeByOwner: async () => ++attempts < 3 ? "retry" : "refused",
+    log: (message) => logs.push(message),
+  }, () => Response.json({ protocol: 3, house: { ...house, owner: "lee" }, pending: [], wake_pending }));
+  await setImmediate();
+  await connection.next();
+  await connection.next();
+  assert.deepEqual(logs.filter((line) => line.includes("owner wake")), [
+    "backend did not take the owner wake request; retrying while pending",
+    "backend refused the owner wake request (409)",
   ]);
 });
 
