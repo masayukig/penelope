@@ -22,7 +22,13 @@ export async function wardrobeRoundTrip(): Promise<void> {
     return resident?.kind === "agent" ? resident.outfit : undefined;
   };
 
+  exec("sandbox", "house leave");
   assert.match(exec("sandbox", "house enter living").stdout, /Entered living/);
+  const seenAtEntry = (await outside.seen()).length;
+  await eventually("receivers to sync again after getting the living room outfit context", async () => {
+    const syncs = (await outside.seen()).slice(seenAtEntry).filter(({ outfitContextRoom }) => outfitContextRoom === "living");
+    return syncs.length >= 2 ? true : undefined;
+  });
   assert.match(exec("sandbox", "wardrobe list").stdout, /^\* outfit-1 .*white mechanical body, white frills,/m);
   assert.match(exec("sandbox", "wardrobe pose list").stdout, /wave \(手を振る\)/);
   await eventually("seeded outfit on Penelope's profile", () => profile()?.id === "outfit-1" ? true : undefined);
