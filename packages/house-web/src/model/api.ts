@@ -5,6 +5,7 @@ import type { HouseAppDevicesResponse, HouseConversationViewRequest, HouseDirect
 import type { Conversation } from "./log.ts";
 
 export type Fetch = typeof fetch;
+export const OUTFIT_STREAM = "/api/stream?events=outfit";
 
 export class Unauthorized extends Error {}
 
@@ -22,6 +23,7 @@ export class Refused extends Error {
 
 export type Api = {
   house: () => Promise<HousePersonView>;
+  rejectsOutfitStream: () => Promise<boolean>;
   /** A page of a room's record, newest first. `before` is the cursor the page read before it gave. */
   history: (conversation: Conversation, before?: string) => Promise<HouseRoomHistoryWithOutfit | HouseDirectHistoryWithOutfit | HouseOutingHistoryWithOutfit>;
   read: (conversation: Conversation, body: HouseReadRequest) => Promise<void>;
@@ -59,6 +61,20 @@ export function createApi(fetch: Fetch): Api {
   const pathOf = ({ kind, id }: Conversation) => kind === "room" ? room(id) : kind === "outing" ? "/api/outing" : `/api/dms/${encodeURIComponent(id)}`;
   return {
     house: async () => (await (await call("/api/house")).json()) as HousePersonView,
+    rejectsOutfitStream: async () => {
+      // EventSource does not expose the HTTP status of a refused stream.
+      try {
+        const response = await fetch(OUTFIT_STREAM, {
+          headers: { accept: "text/event-stream" },
+          credentials: "same-origin",
+          signal: AbortSignal.timeout(5_000),
+        });
+        await response.body?.cancel();
+        return response.status === 400;
+      } catch {
+        return false;
+      }
+    },
     history: async (conversation, before) => {
       const path = `${pathOf(conversation)}/history`;
       const query = new URLSearchParams({ events: "outfit" });

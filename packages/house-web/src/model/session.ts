@@ -4,7 +4,7 @@
 // was checked.
 import type { HouseActor, HouseConversationViewRequest, HousePersonView, HouseSpeech, HouseStreamEventsWithOutfit } from "@penelope/contract";
 
-import { type Api, Refused, Unauthorized } from "./api.ts";
+import { type Api, OUTFIT_STREAM, Refused, Unauthorized } from "./api.ts";
 import { caughtUp, type Conversation, type ConversationEvent, type ConversationLog, EMPTY_LOG, logKey, reachOf, withEvent, withOlder, withPage } from "./log.ts";
 
 /**
@@ -308,14 +308,12 @@ export class Session {
     this.opens += 1;
     this.closeSource();
     this.set({ line: { kind: "connecting" } });
-    const source = this.open(outfitEvents ? "/api/stream?events=outfit" : "/api/stream");
+    const source = this.open(outfitEvents ? OUTFIT_STREAM : "/api/stream");
     this.source = source;
-    let accepted = false;
 
     source.addEventListener("ready", (message) => {
       if (source !== this.source) return;
       const ready = JSON.parse((message as MessageEvent<string>).data) as HouseStreamEventsWithOutfit["ready"];
-      accepted = true;
       this.refusals = 0;
       this.floors += 1;
       this.setHouse(ready.house, { signedIn: true, line: { kind: "open", connection: ready.connection } });
@@ -348,7 +346,7 @@ export class Session {
     });
     source.addEventListener("error", () => {
       if (source !== this.source) return;
-      if (source.readyState === CLOSED) void this.refused(false, accepted ? outfitEvents : !outfitEvents);
+      if (source.readyState === CLOSED) void this.refused(false, outfitEvents);
       else this.set({ line: { kind: "down" } });
     });
   }
@@ -358,7 +356,7 @@ export class Session {
    * the house said that the session is good: an answer that is not one about
    * the session is asked for again.
    */
-  private async refused(immediately = false, outfitEvents = true): Promise<void> {
+  private async refused(immediately = false, checkOutfitStream = false): Promise<void> {
     const opened = ++this.opens;
     this.closeSource();
     this.set({ line: { kind: "refused" } });
@@ -380,7 +378,9 @@ export class Session {
       if (opened !== this.opens) return;
     }
     if (!immediately) await this.wait(backoff(this.refusals++));
-    if (opened === this.opens) this.connect(outfitEvents);
+    if (opened !== this.opens) return;
+    const rejectsOutfits = checkOutfitStream && await this.api.rejectsOutfitStream();
+    if (opened === this.opens) this.connect(!rejectsOutfits);
   }
 
   private refreshShown(): void {
