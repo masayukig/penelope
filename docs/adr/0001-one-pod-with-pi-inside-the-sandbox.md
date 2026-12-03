@@ -1,7 +1,7 @@
 # 0001. 1 つの Pod に backend・Sentinel・sandbox・receivers を置き、Pi ごと sandbox の中で動かす
 
 - Date: 2026-11-14
-- Status: Accepted（一部を [ADR-0096](0096-draw-photo-overlays-outside-agent-turns.md) で置き換え）
+- Status: Accepted
 
 ## Context
 
@@ -25,15 +25,13 @@ penelope は、1 人のオーナーのために 1 本の長いセッションで
 
 ## Decision
 
-### 1. Pi ごと sandbox の中で動かす
+### Pi ごと sandbox の中で動かす
 
 - Pi のプロセスと、それを回す runner は sandbox の中で動く。Pi の基本のツールは、そのまま sandbox の中で使う。
 - モデルの API への通信も sandbox の外向きの通信の 1 つであり、Sentinel を通る。モデルの API の鍵も sandbox の外にある（ADR-0004）。
 - backend は薄く保つ。持つのは、出来事の待ち行列、UI 向けの API、夜の切り替え、記憶のコミット、承認の窓口だけである。考えることとツールの実行は sandbox の中にある。
 
-### 2. 1 つの Pod に 4 つのコンテナ
-
-> [ADR-0096](0096-draw-photo-overlays-outside-agent-turns.md) は、立ち絵を描く配置だけに任意のコンテナを一つ加える。基本の四つは変えない。
+### 1 つの Pod に 4 つのコンテナ
 
 - backend・Sentinel・sandbox・receivers を、Kubernetes の 1 つの Pod の別々のコンテナにする。
 - sandbox の UID の外向きは、初期化のコンテナが張るネットワークの規則で Sentinel へ向け直す。常駐するコンテナは、その規則を書き換える権限を持たない（ADR-0003）。
@@ -78,8 +76,6 @@ penelope は、1 人のオーナーのために 1 本の長いセッションで
 - **backend・UI・Sentinel を別のリポジトリにする**: 部品の間の契約を変えるたびに、複数のリポジトリの PR が要る。
 
 ## Related ADRs
-
-- Superseded by（一部）: [ADR-0096 立ち絵は住人のターンの外で描く](0096-draw-photo-overlays-outside-agent-turns.md)（Decision 項 2（1 つの Pod に 4 つのコンテナ）に対応配置の描画ワーカーを加える）。
 
 - Related: ADR-0002 出来事は取り込み口 1 つの待ち行列に入れ、sandbox の runner が取りにいく
 - Related: ADR-0003 sandbox の外向きはすべて Sentinel を通し、既定は素通しで記録する

@@ -63,8 +63,6 @@ natsumi の server は、ターンの終わりに記憶をコミットし、そ�
 
 ## Related ADRs
 
-- Related: [ADR-0094 ポーズ案を住人ごとの記憶に持つ](0094-keep-pose-definitions-in-memory.md)（ポーズの操作に専用の書き口を足す。一般の記憶と Git の権限は変えない）。
-
 - Related: ADR-0007 セッションは 1 本にし、夜に振り返り・整理係・新しいセッションの 3 段で切り替える（本体のセッションの切り替え）
 - Related: [ADR-0044 夜は記憶を原本と照合してから整理し、週に一度は棚卸しする](0044-check-memory-against-records-before-nightly-organization.md)（照合はモデルの役目であり、コミット前の検査やファイルの持ち主は設けない）
 - Related: ADR-0008 プロンプトは事実と環境だけを伝え、やり方は任せる

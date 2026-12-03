@@ -1,4 +1,5 @@
 import type { HouseExpression } from "./house.ts";
+import type { OutfitRef } from "./wardrobe.ts";
 
 export type ContextUsage = {
   tokens: number;
@@ -13,7 +14,10 @@ export const MOOD_MAX_LENGTH = 160;
 
 export type AgentStatus = {
   mood: string | null;
-  mood_face?: HouseExpression;
+  /** The face of the mood (ADR-0093). Null when the mood was set without one. */
+  mood_face?: HouseExpression | null;
+  /** The outfit worn now (ADR-0092). Null without a wardrobe. */
+  outfit?: OutfitRef | null;
   sleep: SleepStatus;
   sleepiness: number;
   awake_seconds: number;

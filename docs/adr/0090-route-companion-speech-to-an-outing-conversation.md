@@ -46,8 +46,6 @@
 
 ## Related ADRs
 
-- Related: [ADR-0097 家は本人と同じ会話の住人をカメラに届ける](0097-serve-resident-photo-overlays-through-the-house.md)（外出先のカメラでは本人とその同行者だけを対象とする）。
-
 - Supersedes（一部）: [ADR-0078 `reply` は今いる部屋か、出かけているときはオーナーに届ける](0078-route-replies-through-the-house.md) の Decision 項 1（家が発言時の居場所で届け先を決める）のうち、出かけているときの届け先、1 対 1 が送れる条件、`to` を無視する扱いに同行中の例外を加える。項 2（1 対 1 は部屋と分け、答える口は `reply` にする）の `to` と答える口の扱いは、部屋と同じく外出先にも適用する。
 - Supersedes（一部）: [ADR-0085 家は未読を共有し、1 対 1 と本人宛ての発言を知らせる](0085-share-house-unread-and-notify-addressed-speech.md) の Decision 項 1（既読は家が会話ごとに持つ）の対象に外出先を、項 2（本人に向けた発言を通知する）の対象に外出先でのエージェントの発言を加える。
 - Related: [ADR-0075 家では住人は多くても 1 つの部屋にいて、部屋の発言は同じ部屋の起きている住人のターンを始める](0075-rooms-where-speech-starts-turns-of-awake-residents.md)。Decision 項 4（発言と入室は、同じ部屋の起きている住人のターンを始める）と項 5（寝ている住人を家は動かさず、発言を届けない）の発言の扱いを外出先にも適用する。

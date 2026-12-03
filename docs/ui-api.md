@@ -32,6 +32,8 @@
 | `GET /api/record`・`GET /api/record/<種類>/<id>`・`GET /api/record/live`・`GET /api/record/stream`・`GET /api/record/unseen`・`POST /api/record/seen` | 活動の記録（「活動の記録」） |
 | `GET /api/memory` および `/api/memory/…` | コミット済みの記憶の閲覧（「記憶」） |
 | `POST /api/memory/save` | 既存の記憶ファイル 1 つの保存（「保存と復元」） |
+| `GET /api/poses`・`POST /api/poses`・`DELETE /api/poses/<id>`・`GET /api/poses/<id>/sample` | ポーズの案（「ポーズ」） |
+| `POST /api/poses/trials`・`GET /api/poses/trials/<id>`・`GET /api/poses/trials/<id>/<構図>` | 試し描き（「ポーズ」） |
 
 ## エージェント
 
@@ -52,25 +54,6 @@
 - `model` は `<provider>/<model>`。最初の `/` より後ろ全体がモデルの ID。候補の `models` は runner から届いた `{provider, id, name, context_window, thinking_levels}` の一覧。`context_window` はトークン数。一覧が届いていないか期限切れなら `models: []`、`default: null`。
 - `PUT /api/settings` は `{model, thinking}` を配置の設定として保存し、`200` で `GET` と同じ形を返す。候補に無いモデルや、そのモデルが対応しない深さは `400`。いずれもオーナーのログインが必要で、sandbox や A2A の token は使えない。
 - PC・スマートフォンとも「場所」の「設定」に置く。保存済みか既定かを示し、候補ごとに名前・provider/ID・コンテキストの大きさ・使える思考の深さを確認できる。保存すると本体・サブエージェント・夜の振り返りと整理係の次のターンから効く。今走っているターンは変わらない。
-
-## ポーズの設定
-
-住人の個人ページの設定に、オーナー用の「ポーズ」の欄を置く。[backend の「写真用のアバター」](backend.md#写真用のアバター)の記憶を sandbox の CLI と共有する。型は [`avatar-photo.ts`](../packages/contract/src/avatar-photo.ts)。オーナーの cookie が必要。家の端末資格では呼べない。書き込みは `Origin` が配置の公開オリジンと一致する場合だけ受け付ける。
-
-| 要求 | 本文 | 成功 |
-| --- | --- | --- |
-| `GET /api/avatar/poses` | なし | `200`、`AvatarPoseSettings` |
-| `POST /api/avatar/poses` | `AvatarPoseAdd` | `200`、更新後の `AvatarPoseSettings` |
-| `POST /api/avatar/poses/remove` | `AvatarPoseRemove` | `200`、更新後の同じ型 |
-| `GET /api/avatar/poses/<id>/sample` | なし | `200`、固定の見本 PNG |
-| `POST /api/avatar/pose-trials` | `AvatarTrialStart` | `202`、`AvatarTrial` |
-| `GET /api/avatar/pose-trials/<id>` | なし | `200`、`AvatarTrial` |
-| `GET /api/avatar/pose-trials/<id>/<framing>` | なし | `200`、完成した構図の PNG |
-
-- ポーズを追加・削除する要求は読んだ `revision` を持つ。版が古ければ `409` (`avatar-conflict`) で、画面は入力を保持して一覧を読み直す。追加した主体は `owner`。試し描きなしでも足せる。成功した試し描きの ID を付ければ、その案と同じ入力で描いた全身を見本に採る。試し描き後に服が替わっても、当時の服の見本だと表示して指定できる。案が変わっていたら `409` (`trial-mismatch`) で見本を採らない。
-- 試し描きの開始は未保存の `pose` と、任意の `mood_face`。気分を問わない案なら `mood_face` を入れない。指定がなければ今の気分（案で許さなければ先頭の許す気分）で描く。その時点の服を使い、結果に服の名前を返す。服が未選択なら `409` (`no-outfit`)。試し描きは在庫、着替え、会話を変えない。結果は GET で読み直し、 `ready` なら `framings` の画像と `elapsed_seconds` を表示する。やり直しは開始をもう一度呼ぶ。
-- 本文が不正なら `400`、認証できなければ `401`、オリジンが違えば `403`、存在しない ID、未対応の口、無い見本や構図、期限の切れた試し描きは `404`。本文の上限は 32 KiB（`413`）、書き込みの JSON 以外は `415`。試し描きが受け付けられない接続・設定なら `503`、実行後の失敗は `AvatarTrial` の状態に出す。私用の画像は `no-store` と `nosniff` で返し、公開のアバター画像の口には載せない。
-- PC は一覧と「足す」を横に置く。スマートフォンでも名前、描画用の文、作者、複数の気分、指名できる、全身だけ、気分を問わない、画像の形を示す。消す前に確認する。気分は顔付きの札で選べる。「気分を問わない」では気分の選択を無効にし、表情を付けずに描くと説明する。試し描きは市松模様の上に大きく出し、可能な構図を切り替えられる。描いた服とかかった秒数、「もう一度描く」「試し描きの絵はカメラには出ません」を示す。
 
 ## 今の様子
 
@@ -236,6 +219,42 @@
 ### 検索
 
 `q` は改行・NUL を含まない 1〜512 UTF-8 バイトの固定文字列。大文字・小文字、全角・半角を区別し、正規表現ではない。現在の版にある通常ファイルのみを対象にし、バイナリと `avatar/` は検索しない。 `files[]` に `path` と `lines[]: {line, text}` を Git の出力順で返す。上限は全体で `line_limit: 100` 行と 1 MiB。上限で結果を省いた場合には `truncated: true`。
+
+## ポーズ
+
+オーナーが、エージェントのポーズの案を見て、足し、消し、足す前に試し描きをする口である（[ADR-0094](adr/0094-grow-poses-in-one-list-written-by-the-backend.md)）。どれもオーナーのセッションが必要である。ファイルの形と上限は [wardrobe.md](wardrobe.md#posesyaml)、確定のしかたは [backend.md の「たんすとポーズの案の操作」](backend.md#たんすとポーズの案の操作) にある。エージェントの CLI が呼ぶ [sandbox 向けの口](sandbox-api.md#たんすとポーズの案)と同じ一覧を扱う。
+
+| 口 | body | 成功 |
+| --- | --- | --- |
+| `GET /api/poses` | なし | `200`、`PosesResponse` |
+| `POST /api/poses` | `PoseCreateRequest` | `201`、足したポーズ（`Sampled<Pose>`） |
+| `DELETE /api/poses/<id>` | なし | `204`。無いポーズでも `204` |
+| `GET /api/poses/<id>/sample` | なし | `200`、WebP のバイト列。見本が無ければ `404` |
+| `POST /api/poses/trials` | `PoseSketch` | `202`、`PoseTrial`（`state` は `queued`） |
+| `GET /api/poses/trials/<id>` | なし | `200`、`PoseTrial` |
+| `GET /api/poses/trials/<id>/<構図>` | なし | `200`、透過の PNG のバイト列 |
+
+- `PosesResponse` は `{outfit, poses}`。`outfit` はいまの服の `{id, name}` か `null` で、試し描きがどの服で描かれるかを示す。`poses` はファイルの並びのままで、1 件はファイルの項目に `sample`（見本が在るか）を足したものである。エージェントが足した案（`by: "self"`）もオーナーが足した案（`by: "owner"`）も載せる。
+- `PoseCreateRequest` は `{name, prompt, id?, moods?, faceless?, full_only?, named?, shape?, trial?}`。足したポーズの `by` は `owner` である。`trial` に描けた試し描きの ID を渡すと、その試し描きの見本をポーズの見本にして、同じコミットで置く。`trial` が無い、または消えていれば、見本は描き手が後で描く。
+- `DELETE` は、エージェントが足した案も消せる。
+- 断る場合の `error` は sandbox 向けの口と同じである（`invalid-request` `400`、`exists`・`full`・`no-figure`・`wardrobe-unreadable` `409`）。加えて、配置にオーナーのメールが設定されていなければ `403`（`editing_disabled`）。JSON 以外の Content-Type は `415`。
+- 成功してもエージェントを起動せず、次のターンや会話にも添えない。
+
+### 試し描き
+
+- `POST /api/poses/trials` は、`PoseSketch`（`{prompt, moods?, faceless?, full_only?, shape?}`）の 1 枚を、いまの服で描くよう描き手に頼む。顔は `moods` の先頭、`moods` が無ければ今の気分の顔、`faceless` なら付けない。いまの服が無ければ `409`（`no-outfit`）、描き手がいなければ `503`（`drawer-unavailable`）。
+- 同時に持つ試し描きは 1 件である。新しい頼みは、済んでいない前の頼みを取り消す。
+- `PoseTrial` は `{id, state}` で、`state` は `queued`（順番待ち）、`drawing`（描いています）、`done`、`failed`（描けませんでした）、`unavailable`（いまは描けません）。`done` には `seconds`（かかった秒）、`face`（描いた顔か `null`）、`full_only` が付く。画面は、済むまで 2 秒ごとに `GET` で読み直す。
+- `<構図>` は `full`・`knee`・`bust`。`full_only` の試し描きには `full` だけがある。画像は `Cache-Control: no-store` で返す。
+- 試し描きは、描けてから 30 分で消える。取り消された、消えた、または知らない ID は `404`。
+- 試し描きの絵は立ち絵の在庫に入らず、カメラに出ない。
+
+### Web UI のポーズの欄
+
+- PC・スマートフォンとも「場所」の「設定」に「ポーズ」の欄を置く。一覧は、見本、名前、合う気分の顔、「指名できる」「全身だけ」「気分を問わない」の印、足した人を出す。
+- 足す欄は、名前、タグ、合う気分（顔つきの札で複数選べる）、「気分を問わない（顔が見えないポーズ。表情を付けずに描く）」、「全身だけ」、「指名できる」、画像の形（縦長・正方形）を持つ。「気分を問わない」を選ぶと、合う気分は選べない。
+- 「試し描き」は、結果を市松模様の上に出し、全身・膝から上・バストアップを切り替えられる。かかった秒数、「もう一度描く」、「試し描きの絵はカメラには出ません」を添える。
+- 消す前に確かめる。
 
 ## これから足すもの
 

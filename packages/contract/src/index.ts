@@ -3,7 +3,6 @@
 // Types, and what both the runner and the backend check: the shape of a
 // sub-agent's name, the limits of a reply's images and of the activity record.
 export * from "./agents.ts";
-export type * from "./avatar-photo.ts";
 export * from "./heartbeat.ts";
 export * from "./images.ts";
 export * from "./record.ts";
@@ -14,3 +13,4 @@ export type * from "./sandbox.ts";
 export * from "./status.ts";
 export type * from "./turn.ts";
 export type * from "./ui.ts";
+export * from "./wardrobe.ts";

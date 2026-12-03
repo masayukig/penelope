@@ -21,7 +21,7 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 - 同じ UID で動くエージェントを、backend と UI が見分けるための欄である。確かめはしない（sandbox の中の名乗り）。
 
 - サブエージェントは出来事を取らない。本体からサブエージェントへの頼みは runner の中で直接渡り、backend はサブエージェントの列を持たない（[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)）。`agent` が `main` でない `GET /v1/events` は `400` で断る。
-- サブエージェントには返事・A2A の返事・眠り・気分・予約・裏の仕事の道具が無い。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）は `400` で断る。取り違えを防ぐためで、守りではない。
+- サブエージェントには返事・A2A の返事・眠り・気分・予約・裏の仕事の道具が無い。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口は `400` で断る。取り違えを防ぐためで、守りではない。
 
 ## 口の一覧
 
@@ -30,9 +30,9 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 | `GET /v1/events?agent=&after=&wait=` | 出来事を取る（long-poll） |
 | `GET /v1/status?agent=main` | 眠りの状態、眠気、気分を読む |
 | `POST /v1/sleep` | 本体のターンの後に眠りを始める |
-| `POST /v1/mood` | 本体の気分を置き換える |
-| `GET /v1/avatar/wardrobe?agent=main`・`POST /v1/avatar/wardrobe` | たんすを読む、服を足す・着替える・見本を補う |
-| `GET /v1/avatar/poses?agent=main`・`POST /v1/avatar/poses` | ポーズを読む、足す・消す |
+| `POST /v1/mood` | 本体の気分と、気分の顔を置き換える |
+| `GET /v1/wardrobe?agent=main`・`POST /v1/wardrobe/outfits`・`DELETE /v1/wardrobe/outfits/<id>?agent=main`・`PUT /v1/wardrobe/wearing`・`POST /v1/wardrobe/poses`・`DELETE /v1/wardrobe/poses/<id>?agent=main`・`PUT /v1/wardrobe/samples/<種類>/<id>` | たんすとポーズの案 |
+| `GET /v1/drawer/work?agent=main&after=&wait=`・`PUT /v1/drawer/trials/<id>` | 描き手 |
 | `PUT /v1/model-settings` | runner のモデル候補を知らせ、オーナーの設定を読む |
 | `POST /v1/events/ack` | 済んだ出来事を知らせる |
 | `POST /v1/self-events` | 自分宛ての出来事を入れる |
@@ -308,27 +308,54 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## 気分を決める
 
-`POST /v1/mood` の body は `{agent: "main", mood}`（`MoodRequest`）。sandbox の通常の認証が必要である。`mood` は Unicode コードポイントで最大 160 文字の 1 行のプレーンテキスト。前後の空白を除いて保存する。空白だけの文、改行、NUL、不正な Unicode、または本体以外の名乗りは `400`。失敗しても保存済みの気分は変わらない。
+`POST /v1/mood` の body は `{agent: "main", mood, face?}`（`MoodRequest`）。sandbox の通常の認証が必要である。`mood` は Unicode コードポイントで最大 160 文字の 1 行のプレーンテキスト。前後の空白を除いて保存する。空白だけの文、改行、NUL、不正な Unicode、または本体以外の名乗りは `400`。失敗しても保存済みの気分は変わらない。
 
-成功は `204`。runner は本体だけに `mood` ツールを渡す。呼び出すと、次のターンを待たずに保存済みの気分を置き換える。
+`face` は気分の顔（[ADR-0093](adr/0093-add-a-face-to-the-mood.md)）で、`neutral`・`happy`・`laughing`・`surprised`・`thinking`・`worried`・`sad`・`sleepy`・`angry` のどれかである。知らない語は `400`。`face` を省いた要求は、文を置き換え、保存済みの顔を消す。顔を知らない版の runner のためである。
 
-新しい runner の `mood` ツールは `mood_face` も必須とし、`HouseExpression` の九種の顔から一つ選ぶ。backend は文と顔を同時に置き換える。旧 runner の本文に `mood_face` がない場合は文だけ保存して以前の顔を消す。未知の顔と `null` は `400` で、文も顔も変えない。眠気と返事の `expression` は別のまま。
+成功は `204`。runner は本体だけに `mood` ツールを渡す。ツールは `mood` と `face` の両方を必須の引数として取る。呼び出すと、次のターンを待たずに保存済みの気分と顔を置き換える。
 
-## たんすとポーズ
+## たんすとポーズの案
 
-たんすの形と backend がコミットする条件は [backend の「写真用のアバター」](backend.md#写真用のアバター)。sandbox からは認証した既存の口を通り、`agent` は `main` のみ（自己申告の欄であり権限境界ではない）。CLI は YAML を直接書かない。
+エージェントの CLI [`wardrobe`](wardrobe.md#cli-wardrobe) と[描き手](wardrobe.md#描き手)が呼ぶ。backend が 1 件ずつ確定する（[ADR-0094](adr/0094-grow-poses-in-one-list-written-by-the-backend.md) の Decision 項 3、[backend.md の「たんすとポーズの案の操作」](backend.md#たんすとポーズの案の操作)）。どの口も `agent` は `main` だけである。ファイルの形と上限は [wardrobe.md](wardrobe.md#記憶の中のファイル) にある。
 
-| 要求 | 本文 | 成功 |
+| 口 | body | 成功 |
 | --- | --- | --- |
-| `GET /v1/avatar/wardrobe?agent=main` | なし | `200`、`AvatarWardrobeView` |
-| `POST /v1/avatar/wardrobe` | `AvatarWardrobeCommand` | `200`、更新後の同じ型 |
-| `GET /v1/avatar/poses?agent=main` | なし | `200`、`AvatarPoseSettings`。個人ページ用の `sample_url` は省く |
-| `POST /v1/avatar/poses` | `AvatarSandboxPoseCommand` | `200`、更新後の同じ型 |
+| `GET /v1/wardrobe?agent=main` | なし | `200`、`WardrobeResponse` |
+| `POST /v1/wardrobe/outfits` | `OutfitAddRequest` | `201`、足した服（`Sampled<Outfit>`） |
+| `DELETE /v1/wardrobe/outfits/<id>?agent=main` | なし | `204`。無い服でも `204` |
+| `PUT /v1/wardrobe/wearing` | `WearRequest` | `200`、`{wearing: {id, name}}` |
+| `POST /v1/wardrobe/poses` | `PoseAddRequest` | `201`、足したポーズ（`Sampled<Pose>`） |
+| `DELETE /v1/wardrobe/poses/<id>?agent=main` | なし | `204`。無いポーズでも `204` |
+| `PUT /v1/wardrobe/samples/outfits/<id>`・`PUT /v1/wardrobe/samples/poses/<id>` | `WardrobeSampleRequest` | `204` |
 
-- POST は読んだ版の `revision` を送る。引数・本文が不正なら `400`、認証できなければ `401`、未知の ID や未対応の口は `404`。対象が変わったら `409` (`avatar-conflict`) として自動では上書きしない。本文の上限は 2 MiB（`413`）、JSON 以外は `415`、コミットに失敗したら `500`。見本の `sample_png` は 1 MiB 以下の PNG の標準 Base64。
-- `wardrobe list` と `wardrobe wear <id>` で服を読む、着替える。`wardrobe add --name <name> --prompt <prompt> --sample <png>` で一着を加え、移行で見本がない服は `wardrobe sample <id> <png>` で補える。既に登録した固定の見本は変えない。見本のパスは CLI が読んで中身を送り、backend はパスを受け取らない。
-- `wardrobe pose list`、`wardrobe pose add --name <name> --prompt <prompt> [--mood <face>]... [--full-only] [--mood-free] [--named] [--shape portrait|square]`、`wardrobe pose remove <id>` を用意する。画像の形は省略すると縦長。ポーズを足した主体はこの口では常に `self`。CLI の書式が違えば正しい形を一行で返して終了コード 2、要求が拒否されたか通信が失敗したら 1。
-- `self-portrait` は既定の服をたんすから読み、オーナーからその絵だけの衣装を指定された場合だけその指定を優先する。服の見本を作って増やすことと、着替えることは別の操作。使い方は skill に置き、システムプロンプトには増やさない。
+- `WardrobeResponse` は `{wearing, outfits, poses}`。`outfits` と `poses` の 1 件は、ファイルの項目に、見本のファイルが在るかの `sample` を足したものである。形に合わない項目は載せない。たんすが無ければ `{wearing: null, outfits: [], poses: []}`。
+- `OutfitAddRequest` は `{agent, name, prompt, id?, wear?}`。`PoseAddRequest` は `{agent, name, prompt, id?, moods?, faceless?, full_only?, named?, shape?}`。`id` を省くと backend が付ける。足したポーズの `by` は `self` である。`wear: true` は、足した服をそのままいまの服にする。服が 1 着も無いたんすに足した最初の服は、`wear` が無くてもいまの服になる。
+- すでに同じ値である着替え（いまの服への `wear`）は、何も書かずに `200` を返す。
+- 見本を置く口は、描き手が描いた見本（Base64 の WebP、512 KiB 以下、長辺 768 px 以下）を、その項目の見本のファイルに書く。すでに見本が在れば書かずに `204` を返す。
+
+断る場合は `{error}` で、次のとおりである。どの場合も何も書かない。
+
+| HTTP | `error` | 場合 |
+| --- | --- | --- |
+| `400` | `invalid-request` | 形が違う（ID の形、長さ、知らない表情、`faceless` と `moods` の両方、WebP でない見本）。`agent` が `main` でない |
+| `404` | `not-found` | 着替える先の服が無い。見本を置く先の項目が無い |
+| `409` | `exists` | 足す ID がすでに在る |
+| `409` | `outfit-worn` | いまの服を消そうとした |
+| `409` | `full` | 服、ポーズ、指名できるポーズの上限に達している |
+| `409` | `no-figure` | `/memory/avatar/appearance.yaml` が無い（決まった姿を持たない） |
+| `409` | `wardrobe-unreadable` | `wardrobe.yaml` か `poses.yaml` が読めない形になっている |
+| `500` | — | 書けない、またはコミットに失敗した |
+
+## 描き手
+
+[描き手](wardrobe.md#描き手)（[ADR-0096](adr/0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)）が backend の側の変化を待ち、試し描きを返す口である。在庫は[家の口](house.md#立ち絵の在庫)で扱い、backend は在庫を持たない。
+
+- `GET /v1/drawer/work?agent=main&after=<rev>&wait=<秒>` は `200` と `DrawerWork`（`{rev, mood_face, trials}`）を返す。`rev` は、気分の顔、たんす、ポーズの案、見本、試し描きの頼みが変わるたびに増える整数で、backend のメモリに持つ。`after` が今の `rev` と同じなら、変わるまで `wait` 秒（上限 60）待ち、変わらなければ今の値を返す。`after` を省くか、今の `rev` と違えば、すぐ返す。backend が再起動して `rev` が小さくなっても、描き手はすぐに今の値を受け取る。
+- `mood_face` は保存済みの気分の顔で、無ければ `null`。描き手は `null` を `neutral` として描く。
+- `trials` は、済んでいない試し描きの頼み（`{id, sketch}`）である。`sketch` は `PoseSketch`（`prompt`、`moods` か `faceless`、`full_only`、`shape`）。今は多くても 1 件である。
+- `PUT /v1/drawer/trials/<id>` の body は `PoseTrialReport`。`{agent, state: "drawing"}` は描き始めたこと、`{agent, state: "failed"}` は描き直しの上限まで通らなかったこと、`{agent, state: "unavailable"}` は sd-webui に届かないことを知らせる。
+- 描けたら `{agent, state: "done", seconds, face, sample, full_only, images}` を送る。`seconds` は頼みを受けてから描けるまでの秒、`face` は描いた顔（顔が見えないポーズは `null`）、`sample` は見本にする Base64 の WebP、`images` は Base64 の透過の PNG で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` である。1 枚 8 MiB 以下。
+- 成功は `204`。取り消された頼みと知らない `<id>` は `404` で、描き手は結果を捨てる。形が違えば `400`。
 
 ## セッションの切り替えの知らせ
 
@@ -384,7 +411,8 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 | `sleep` | 起きていれば `{state: "awake"}`。寝つく間は `{state: "falling_asleep", wake_at}`、寝ていれば `{state: "asleep", wake_at}`。 `wake_at` は配置の時間帯での RFC 3339 の予定時刻 |
 | `sleepiness` | backend が計算した眠気。0〜100 の整数 |
 | `mood` | 本体が決めた現在の気分。初回の設定前は `null` |
-| `mood_face` | 気分に添えた `HouseExpression`。顔を選んでいない旧版の状態では省略 |
+| `mood_face` | 気分の顔。表情の 9 種の 1 つ。顔を添えずに決めた気分と、初回の設定前は `null` |
+| `outfit` | いまの服の `{id, name}`。たんすが無い、または読めなければ `null`（[backend.md の「いまの服」](backend.md#いまの服)） |
 | `awake_seconds` | 実際に起きた時刻からの秒数。眠りの間は増えない |
 | `context` | 直近の本体の通常のターンのコンテキストを表す `{tokens, context_window}`。報告がなければ欄ごと省く |
 

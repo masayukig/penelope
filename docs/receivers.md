@@ -163,7 +163,7 @@ receivers の本体（以下、本体）とプラグインの境目。実装は�
 
 - `source` の既定は `house`。有効化の `source` を backend の `PENELOPE_INLINE_SOURCES` に含める。
 - 同じ家で同じ住人になる有効化は 1 つだけにする。receivers から家へは Sentinel を経由せず、HTTPS で接続する。redirect は追わない。
-- 各 `sync` の前に `readStatus()` で今の値を読む。毎回 `protocol: 3` と `X-House-Owner-Wake: 1` を送る。起床用の取り込み口を持つ、receivers と同じ版の backend を前提にする。家へ転送するのは `mood`・`sleepiness`・あれば `activity` と、`sleep` の `state` および起きていない場合の `wake_at`。読めなければ古い値を送り直さない。
+- 各 `sync` の前に `readStatus()` で今の値を読む。毎回 `protocol: 3` と `X-House-Owner-Wake: 1` を送る。起床用の取り込み口を持つ、receivers と同じ版の backend を前提にする。家へ転送するのは `mood`・`sleepiness`・あれば `activity` と、`sleep` の `state` および起きていない場合の `wake_at`、それに気分の顔 `mood_face` といまの服 `outfit`（どちらも backend が返したときだけ。`null` はそのまま送る）。この 2 つを受け付ける版の家を前提にし、`protocol` は 3 のままにする（[ADR-0097](adr/0097-serve-the-camera-from-the-house.md) の Decision 項 6）。読めなければ古い値を送り直さない。
 - `wake_pending` があれば、発言や画像より先に扱う。期限内で、同期で送った `asleep` の起床予定と一致するときだけ `wakeByOwner` に渡す。家が返した時点では期限内でも、応答が遅れたときに古い要求を渡さないよう、receivers でも期限を確かめる。この判定には家と receivers の時計が同期している必要がある。
 - `woke` または `refused` のとき、次の `sync` の `ack` に ID を入れる。`refused` と `retry` は、同じ要求で結果が変わったときだけログに残す。受領確認は起床の成功を表さない。起床後の状態は次の `readStatus()` で読み、普段どおり同期する。起床要求を出来事の封筒や heartbeat の様子には入れない。
 - 成功した応答の `house` を `setHeartbeatNote()` で預ける。UTF-8 の JSON が 4 KiB を超えるときは、気分を省略記号込みで 32 コードポイントまでに切り詰める。それでも超えるときは部屋の説明を省く。まだ収まらないか backend が受けないときは、様子を取り下げ、出来事の配送は続ける。預けられない理由と復旧は状態が変わったときだけ記録する。
@@ -173,10 +173,6 @@ receivers の本体（以下、本体）とプラグインの境目。実装は�
 - 成功時は 1 サイクルの処理が済んで 2 秒後に次の `sync` を始める。家への 1 要求の期限は 5 秒。`sync` できない間は様子を取り下げ、2 秒から最大 30 秒まで待ちを倍にして再接続を試みる。停止時も様子を取り下げる。
 
 設定例は [Kubernetes の見本](../deploy/kubernetes/README.md#家を有効にする)にある。
-
-### 立ち絵のための同期
-
-対応するプラグインは [backend の写真用の口](backend.md#家と描画ワーカーへの口)から `HouseAvatarPhotoSync` を読み、`protocol: 3` の [写真の対応と着替えの同期](house.md#写真の対応と着替えの同期)に足す。気分の顔を送る場合は `status.mood_face` とする。写真が未対応か口を読めないときも、写真の欄を省いて通常の同期を続ける。家が写真の版を受理した応答の `outfit_ack` だけを backend に渡す。着替えの行を出来事に作り直さず、画像も運ばない。
 
 ## Alertmanager のプラグイン
 

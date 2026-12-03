@@ -1,6 +1,6 @@
 # Pod の形の仕様
 
-1 つの Pod に並ぶ 4 つの基本コンテナと、任意の描画ワーカーの UID・volume・網の向け直しを決める。sandbox の image と、配置のリポジトリの manifest は、これに合わせる。
+1 つの Pod に並ぶ 4 つのコンテナと、その UID・volume・網の向け直しを決める。sandbox の image と、配置のリポジトリの manifest は、これに合わせる。
 方針は [ADR-0001](adr/0001-one-pod-with-pi-inside-the-sandbox.md)・[ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)・[ADR-0003](adr/0003-all-egress-through-the-sentinel-passthrough-by-default.md)・[ADR-0004](adr/0004-the-sentinel-keeps-the-keys-through-a-replaceable-source.md)・[ADR-0006](adr/0006-memory-kept-compatible-without-checks-committed-outside.md)・[ADR-0011](adr/0011-a-full-dev-image-and-a-generic-user-home.md)・[ADR-0013](adr/0013-event-contents-in-sources-and-summaries-in-turns.md)・[ADR-0014](adr/0014-sandbox-loopback-left-open-and-pod-ports-on-unix-sockets.md)・[ADR-0020](adr/0020-connectors-with-a-usage-document-listed-in-the-prompt.md)・[ADR-0021](adr/0021-her-own-ssh-key-in-home-for-the-vms-she-makes.md)・[ADR-0035](adr/0035-tool-usage-and-shared-skills-as-image-skills.md) にある。
 
 「未決」と書いた点は、実装の作業単位が決めて、この文書を直す。
@@ -50,7 +50,7 @@
 - sandbox の `PENELOPE_IMAGE_SKILLS` が未設定なら、image の skill はすべて一覧の対象になる。設定する場合は `goals,self-portrait` のように名前（`SKILL.md` が入っているディレクトリ名）をカンマで区切る。名前の前後の空白と空の項目は無視し、空の値なら image の skill を 1 つも載せない。image にない名前は runner のログに出して飛ばす。
 - `disable-model-invocation: true` の skill は設定にかかわらずプロンプトの一覧には出ない。`house` はこの印を持ち、家を有効にした配置のコネクタ文書が `/opt/penelope/skills/house/SKILL.md` を指す。
 - この選択は本人・サブエージェントのセッションに適用し、拡張の読み直し後も保つ。照合係・整理係は skill を読み込まない。オーナーと記憶の skill は絞らない。一覧に載らない skill も image の中に残り、ファイルは読める（[ADR-0042](adr/0042-select-image-skills-per-deployment.md)）。
-- image の skill は、image の道具の使い方（`slack`・`sd-webui`・`a2a`・`github`・`x-search` など）と、どの配置にも同じ skill（`self-portrait`・`goals`）である。配置の値は持たず、それは配置のコネクタの文書にある。image の skill とコネクタは名前で突き合わせない。
+- image の skill は、image の道具の使い方（`slack`・`sd-webui`・`a2a`・`github`・`x-search`・`wardrobe` など）と、どの配置にも同じ skill（`self-portrait`・`goals`）である。配置の値は持たず、それは配置のコネクタの文書にある。image の skill とコネクタは名前で突き合わせない。
 - コネクタの文書は `<名前>.md` の並びで、runner は `PENELOPE_CONNECTORS_DIR` が指す場所から読み、一覧をシステムプロンプトに出す（[sentinel-config.md](sentinel-config.md) の「コネクタの文書」）。読み取りで mount する。設定が無いか、場所が無ければ、コネクタの一覧は無い。
 - 自分で作った VM への ssh の鍵は、エージェントが HOME に自分で作る（[ADR-0021](adr/0021-her-own-ssh-key-in-home-for-the-vms-she-makes.md)）。配置は ssh の鍵も ssh-agent も置かない。ssh の接続は、ほかの外向きと同じく Sentinel へ向け直され、既定の扱いに従う。
 - `/memory` の `.git` は sandbox からは読むだけである。backend がターンの終わりにコミットする（[ADR-0006](adr/0006-memory-kept-compatible-without-checks-committed-outside.md)）。
@@ -121,17 +121,20 @@ git -C /memory archive --format=tar --output="$backup/extensions.tar" '<正常�
 - sandbox の `avatar check` は、`/memory/avatar/` を backend と同じ規則で読み、使えないものとその理由を出す（既定の場所は `/memory/avatar`、ほかの場所を引数で渡せる）。
 - 配置が `SDCTL_PARAMS` を置いていなければ（空の値も置いたうちに入る）、sandbox の entrypoint が `SDCTL_PARAMS` を `/memory/avatar/sdctl-params.yaml` にする。image の `sdctl` はそのファイルがあるかを呼ぶたびに見て、無ければ params のファイル無しで動く。sandbox が backend より先に起動しても、写されたあとから効く。
 - 使い方は image の skill `avatar` にある。
+- 服はたんす（`wardrobe.yaml`）、ポーズの案は `poses.yaml` にあり、どちらも backend だけが書く（[wardrobe.md](wardrobe.md#記憶の中のファイル)、[backend.md の「たんすとポーズの案の操作」](backend.md#たんすとポーズの案の操作)）。sandbox の `wardrobe` は backend の口を呼ぶ。backend は、最初の 1 回、`appearance.yaml` の服をたんすへ移す（[backend.md の「たんすへの移し方」](backend.md#たんすへの移し方)）。
+
+## 描き手
+
+立ち絵を描くプロセスである（[ADR-0096](adr/0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)）。何をどう描くかは [wardrobe.md の「描き手」](wardrobe.md#描き手) にある。
+
+- sandbox のコンテナの中で、ユーザー `agent`（UID 1000）として動く。runner が立ち上がるときに子プロセスとして起こし、落ちたら 5 秒から倍にして最大 5 分まで間を空けて起こし直す。runner が止まるときに止める。Pi のセッション、裏の仕事、サブエージェントとは別で、出来事を入れない。
+- 動くのは、`HOUSE_URL`・`HOUSE_TOKEN`（家）と `SDCTL_URL`（sd-webui）が設定されていて、`PENELOPE_DRAWER` が `off` でないときである。どれかが無ければ起こさない。
+- 外向きの通信は 3 つで、どれも sandbox の UID の通信として Sentinel を通る。backend の sandbox 向けの口（[sandbox-api.md の「描き手」](sandbox-api.md#描き手)）、家のエージェント用 API（[house.md の「立ち絵の在庫」](house.md#立ち絵の在庫)）、sd-webui（`sdctl` と、空きを見る `GET /sdapi/v1/progress`）である。鍵はどれもサロゲートで、新しい登録は要らない。
+- 読むファイルは `/memory/avatar/` の `appearance.yaml`・`wardrobe.yaml`・`poses.yaml`・`sdctl-params.yaml` である。書くのは HOME の下の作業の場所（`~/.cache/penelope/drawer/`）だけで、描きかけの絵を置き、1 枚ごとに消す。`/memory` には書かない。
+- 切り抜きのモデル（`isnet-anime` の ONNX、168 MB）は sandbox の image の `/opt/penelope/models/` に入れる。Dockerfile が版と SHA-256 を固定して取る。配置は何も mount しない。
+- 切り抜きは描き手とは別の短いプロセスで行い、1 枚ごとに終わる。下調べでは、ピークのメモリが約 1.8 GB、CPU 時間が 1 枚約 3 秒だった。sandbox のコンテナのメモリの上限には、エージェントの作業の分に加えて 2 GiB の余裕を持たせる。足りなければ切り抜きのプロセスが落ち、描き手はその 1 枚を失敗として数える。
+- 描き手のログは sandbox の標準エラーに 1 行ずつ出す。描いた枠、かかった秒、弾いた理由、家と backend の応答の番号だけを書く。タグ、気分の文、画像は書かない。
 - 記憶の外の姿の置き場（`/etc/penelope/avatar/` など）を、penelope の image は読まない。配置がそこを `SDCTL_PARAMS` やオーナーの skill で指している間は、その配置の道具がそこを読む。
-
-## 立ち絵の描画ワーカー
-
-[ADR-0096](adr/0096-draw-photo-overlays-outside-agent-turns.md)。描画を有効にした配置だけに第五のコンテナを置く。Pi と別のプロセス・メモリ枠で動かし、描画用のイメージに `sdctl`、CPU の `isnet-anime` と画像処理の依存を閉じる。重みはハッシュと配布条件を確認して固定し、実行中のダウンロードを必要としない。backend と sandbox の標準イメージには入れない。
-
-- ワーカーの UID は 1003 とし、init container はこの UID の外向きも Sentinel へ向け直す。設定済みの sd-webui の宛先とサロゲート、公開 CA だけを与え、実 token、HOME、記憶、SQLite、在庫の永続領域は mount しない。要求のパラメータは [backend の「家と描画ワーカーへの口」](backend.md#家と描画ワーカーへの口)から取る。
-- backend とワーカーだけが mount する emptyDir に描画専用の Unix socket を置く。sandbox 向けの socket や取り込み口と共有しない。ワーカーは検査した PNG をこの口で返す。外から開ける TCP の待ち受けを足さない。
-- プロセスは一配置で同時一枚とする。配置時の資源の出発点はメモリ上限 3 GiB と CPU 2 スレッド。モデルの重みだけで約 168 MiB、試作でのピーク RSS は約 1.8 GiB だった。CPU 秒と壁時計は別で、複数スレッドにしても共有先での順番待ちは短くならない。実際のイメージと絵で資源枠を確認する。
-- バイト列の永続領域は backend だけが mount し、`PENELOPE_AVATAR_PHOTO_DIR` で指定する。写真用の在庫・試し描きのディレクトリはバックアップに載せない。既存の SQLite のバックアップに在庫のメタデータが含まれても、復元時に画像と照合して無い行を捨てる。
-- 家から backend への写真用 HTTPS は家専用の経路とし、個人ページの公開 Ingress には載せない。家と backend の組ごとに別の資格を設定する。ワーカーと receivers にはこの資格を渡さない。設定が欠ける配置は写真に対応済みとは通知しない。
 
 ## 待ち受け
 
@@ -156,7 +159,7 @@ Pod の中のコンテナは網の名前空間を共有するので、TCP の待
 - init container が iptables で、sandbox の UID の外向きの通信（TCP と名前解決、IPv4 と IPv6）を Sentinel へ向け直す。sandbox のコンテナは NET_ADMIN を持たない。
 - sandbox の UID の loopback への通信は、向け直しも止めもしない。backend の取り込み口・sandbox 向けの口と Sentinel の管理口には、TCP の待ち受けが無いので、loopback からは届かない（上の「待ち受け」）。
 - リンクローカル（169.254.0.0/16、fe80::/10）への通信も Sentinel へ向け直し、Sentinel が断って記録に残す。
-- ほかのコンテナの UID の通信は向け直さない。立ち絵の描画ワーカーは下記の専用 UID の規則に従う。
+- ほかのコンテナの UID の通信は向け直さない。
 
 未決:
 

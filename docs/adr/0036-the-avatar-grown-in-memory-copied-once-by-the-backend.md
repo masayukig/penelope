@@ -1,7 +1,7 @@
 # 0036. アバターは記憶の中で育て、最初の 1 回だけ backend が選んだアバターを写す
 
 - Date: 2026-11-17
-- Status: Accepted（一部を [ADR-0092](0092-keep-the-current-outfit-in-a-wardrobe.md) で置き換え）
+- Status: Accepted（一部を [ADR-0092](0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md) で置き換え）
 
 ## Context
 
@@ -21,15 +21,13 @@ backend は表情のアイコンを、ログインなしで外へ配る（Slack 
 
 ## Decision
 
-### 1. アバターの置き場は記憶の中にする
+### アバターの置き場は記憶の中にする
 
 - エージェントのアバターは `/memory/avatar/` の 1 つのディレクトリに置く。中身の一覧を持つファイル（`avatar.json`）が、名前の既定と表情ごとのアイコンの場所を持つ。姿の素材も同じディレクトリに置く。
 - 一覧は、知らない項目をそのまま残す形にし、素材の種類を後から足せるようにする。
 - エージェントは `/memory/avatar/` を自由に書き換えてよい。変更は、記憶のほかの変更と同じく、ターンの終わりに backend がコミットする（ADR-0006）。
 
-### 2. 最初の 1 回だけ backend が写す
-
-> 既存のアバターで、たんすへの服の取り込みだけは [ADR-0092](0092-keep-the-current-outfit-in-a-wardrobe.md) に従う。アバター一式は写し直さない。
+### 最初の 1 回だけ backend が写す
 
 - backend は起動のとき、`/memory/avatar/` が無ければ（同じ名前のファイルもディレクトリも無ければ）、配置が選んだアバターを写し、写したものだけをコミットする。在れば中身を見ずに触らない。
 - 写し元は、配置が mount する置き場と、backend の image の中の基本のアバターの 2 つで、配置の置き場を先に探す。配置がアバターを選んでいなければ写さない。
@@ -85,8 +83,8 @@ backend は表情のアイコンを、ログインなしで外へ配る（Slack 
 
 ## Related ADRs
 
-- Superseded by（一部）: [ADR-0092 住人は記憶のたんすからいま着る服を選ぶ](0092-keep-the-current-outfit-in-a-wardrobe.md)（Decision 項 2（最初の 1 回だけ backend が写す）の既存のアバターに触れない点に、既定の服をたんすへ移す例外を加える）。
-
+- Superseded by（一部）: [ADR-0092 服はたんすとして記憶に持ち、エージェントはいまの服を 1 つ着る](0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md)（Decision 項 3（backend は読むだけで、確かめない）のうち、backend が `/memory/avatar/` に書くのは最初の写しだけである点。たんすへ移す 1 回と、[ADR-0094](0094-grow-poses-in-one-list-written-by-the-backend.md) のたんす・ポーズの案の操作の確定が加わる）。
+- Related: [ADR-0095 立ち絵は使い切りの在庫として家が持ち、そのエージェントのオーナーにだけ配る](0095-keep-single-use-standing-pictures-in-the-house.md)（立ち絵の画像は記憶に入れない）。
 - Related: ADR-0001 1 つの Pod に backend・Sentinel・sandbox・receivers を置き、Pi ごと sandbox の中で動かす（Decision「コードはキャラクターに依存させない」の、名前とアバターを設定と記憶から取る点）
 - Related: ADR-0006 記憶は `/memory` の形を保ち、検査をやめ、コミットだけを sandbox の外で行う
 - Related: ADR-0008 プロンプトは事実と環境だけを伝え、やり方は任せる

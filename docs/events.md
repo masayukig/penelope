@@ -207,6 +207,8 @@ runner は sandbox 向けの口で出来事を受け取り（[sandbox-api.md](sa
 
 `status.mood` は本体が決めた 1 行の文で、まだ決めていなければ `null`。気分に対応する前に列に入れた heartbeat と `wake` の `status` には、この欄がないことがある。
 
+`status.mood_face` は気分の顔（[ADR-0093](adr/0093-add-a-face-to-the-mood.md)）、`status.outfit` はいまの服の `{id, name}`（[ADR-0092](adr/0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md)）で、どちらも無ければ `null`。対応する前に列に入れた heartbeat と `wake` の `status` には、この欄がないことがある。
+
 ### heartbeat と起きたときの `pending`
 
 `pending`（型は `HeartbeatPending`）は、本体への `heartbeat` と `wake` の行だけに載る。種類ごとに `{items, omitted}` を持ち、`items` は最大 5 件、`omitted` は入りきらなかった件数（全件が載れば 0）。空の種類は省き、すべて空なら `pending` も省く。時刻は RFC 3339。

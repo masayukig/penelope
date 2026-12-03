@@ -70,8 +70,6 @@
 
 ## Related ADRs
 
-- Related: [ADR-0097 家は本人と同じ会話の住人をカメラに届ける](0097-serve-resident-photo-overlays-through-the-house.md)（撮影の素材は発言の添付と別に取り次ぐ）。
-
 - Superseded by（一部）: [ADR-0090 一緒に出かけている本人とエージェントは外出先の会話で話す](0090-route-companion-speech-to-an-outing-conversation.md)（Decision 項 1（家が発言時の居場所で届け先を決める）のうち、出かけているときの届け先、1 対 1 が送れる条件、`to` の扱い。項 2（1 対 1 は部屋と分け、答える口は `reply` にする）の `to` と答える口の扱いも外出先に広げる）。
 - Superseded by（一部）: [ADR-0088 出かけている本人の居場所を本人のエージェントに伝える](0088-share-the-owners-location-while-away.md)（Decision 項 1（家が発言時の居場所で届け先を決める）のうち、家の CLI の操作を列挙した範囲）。
 - Related: [ADR-0089 本人とエージェントが出かけているときは一緒にいられる](0089-let-agents-go-out-with-their-owner.md)（同行と部屋の在室状態の関係）。

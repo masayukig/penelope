@@ -28,8 +28,6 @@ backend はターンの終わりに `/memory` をコミットする。活動の�
 
 ## Related ADRs
 
-- Related: [ADR-0092 住人は記憶のたんすからいま着る服を選ぶ](0092-keep-the-current-outfit-in-a-wardrobe.md)（服の見本はアバターの専用の口で配る。一般の記憶閲覧は変えない）。
-
 - Superseded by（一部）: [ADR-0057 オーナーによる記憶の編集と復元は、backend が 1 ファイルずつ確定する](0057-edit-existing-memory-in-the-backend.md)。閲覧の口は引き続き読み取り専用とし、別に保存の口を置く。
 - Superseded by（一部）: [ADR-0058 記憶の差分統計は必要な変更だけを計算し、Git の保守は backend が行う](0058-read-memory-history-on-demand.md)。全履歴の差分統計の索引をやめ、最終変更のためのパスの索引だけを保持する。
 
