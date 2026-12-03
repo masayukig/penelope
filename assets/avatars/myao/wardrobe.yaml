@@ -1,0 +1,5 @@
+wearing: outfit-1
+outfits:
+  - id: outfit-1
+    name: 黄色いシャツ
+    prompt: "yellow shirt,"

@@ -1,9 +1,10 @@
 import timers from "node:timers/promises";
 
-import { EVENT_PATH_SEGMENT, HOUSE_OWNER_WAKE_HEADER, type HouseConversationDelivery, type HouseConversationSyncResult, type HouseImage, type HouseLocationDelivery, type HouseOutingDelivery, type HousePlace, type HouseResident, type HouseSync, type HouseView, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX, REPLY_IMAGE_TYPES } from "@penelope/contract";
+import { EVENT_PATH_SEGMENT, HOUSE_AVATAR_PHOTO_HEADER, HOUSE_OWNER_WAKE_HEADER, type HouseConversationDelivery, type HouseConversationSyncResult, type HouseImage, type HouseLocationDelivery, type HouseOutingDelivery, type HousePlace, type HouseResident, type HouseSync, type HouseView, type ReceiverStatus, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX, REPLY_IMAGE_TYPES } from "@penelope/contract";
 
 import type { IntakeFile, OwnerWakeResult } from "../intake.ts";
 import { type ConnectionIO, type ConnectionPlugin, isObject, onlyKnown, type PluginEvent, readKey, SettingsError } from "../plugin.ts";
+import { OutfitFeed, WardrobeSamples } from "./house-photo.ts";
 import { summaryLine } from "./text.ts";
 
 const POLL_MS = 2_000;
@@ -49,6 +50,13 @@ async function poll(io: ConnectionIO, endpoint: URL, token: () => string, stop: 
   let connected = false;
   let noteProblem: string | undefined;
   let lastWake: { id: string; outcome: OwnerWakeResult } | undefined;
+  let outfitFeed: OutfitFeed | undefined;
+  const samples = new WardrobeSamples(io.readWardrobeSample, endpoint, REQUEST_MS);
+  const ordinary = async (): Promise<HouseSync> => {
+    const status = await io.readStatus();
+    if (!status) throw new Error("backend status is unavailable");
+    return { protocol: 3, status: syncStatus(status), ack };
+  };
   try {
     while (!stop.aborted) {
       let nextMs = POLL_MS;
@@ -56,16 +64,39 @@ async function poll(io: ConnectionIO, endpoint: URL, token: () => string, stop: 
       let credential = "";
       let asleepUntil: number | undefined;
       try {
-        const status = await io.readStatus();
+        const photo = outfitFeed && await io.readPhotoStatus().catch(() => undefined);
+        const changes = outfitFeed?.changes;
+        let body: HouseSync;
+        if (photo) {
+          const { mood_face, outfit, avatar_revision, wardrobe_view } = photo;
+          const snapshot = wardrobe_view === null ? { avatar_revision, wardrobe_view } : { avatar_revision: photo.avatar_revision, wardrobe_view };
+          body = { protocol: 3, status: { ...syncStatus(photo), mood_face, outfit, ...snapshot },
+            ...(changes ? { outfit_changes: changes } : {}), ack };
+        } else body = await ordinary();
         if (stop.aborted) break;
-        if (!status) throw new Error("backend status is unavailable");
-        const { mood, sleepiness, sleep: current, activity } = status;
-        const sleep = current.state === "awake" ? { state: current.state } : { state: current.state, wake_at: current.wake_at };
-        asleepUntil = sleep.state === "asleep" ? Date.parse(sleep.wake_at) : undefined;
         credential = token();
-        result = await sync(endpoint, credential, { protocol: 3, status: { mood, sleep, sleepiness, ...(activity === undefined ? {} : { activity }) }, ack }, stop);
+        const answer = await sync(endpoint, credential, body, stop).catch(async (error: unknown) => {
+          if (!photo || !(error instanceof SyncRefused) || error.status !== 400 || stop.aborted) throw error;
+          samples.update(undefined, undefined, "");
+          body = await ordinary();
+          credential = token();
+          return sync(endpoint, credential, body, stop);
+        });
+        if (stop.aborted) break;
+        result = answer.result;
+        const { sleep, wardrobe_view } = body.status;
+        asleepUntil = sleep.state === "asleep" ? Date.parse(sleep.wake_at) : undefined;
+        if (answer.photo) {
+          outfitFeed ??= new OutfitFeed(io.readOutfitChanges);
+          outfitFeed.synced(result.outfit_context, body.outfit_changes);
+          samples.update(wardrobe_view, result.missing_samples, credential);
+        } else {
+          outfitFeed = undefined;
+          samples.update(undefined, undefined, "");
+        }
       } catch (error) {
         if (stop.aborted) break;
+        samples.update(undefined, undefined, "");
         connected = false;
         await io.clearHeartbeatNote();
         nextMs = retryMs;
@@ -135,8 +166,13 @@ async function poll(io: ConnectionIO, endpoint: URL, token: () => string, stop: 
       if (!stop.aborted) await timers.setTimeout(nextMs, undefined, { signal: stop }).catch((error) => { if (!stop.aborted) throw error; });
     }
   } finally {
-    await io.clearHeartbeatNote();
+    await Promise.all([samples.stop(), io.clearHeartbeatNote()]);
   }
+}
+
+function syncStatus({ mood, sleepiness, sleep: current, activity }: ReceiverStatus) {
+  const sleep = current.state === "awake" ? { state: current.state } : { state: current.state, wake_at: current.wake_at };
+  return { mood, sleep, sleepiness, ...(activity === undefined ? {} : { activity }) };
 }
 
 function heartbeatView(view: HouseView) {
@@ -170,7 +206,15 @@ function requestError(error: unknown, timedOut: boolean): Error {
   return new Error(typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? `house request failed: ${code}` : "house request failed");
 }
 
-async function sync(endpoint: URL, token: string, body: HouseSync, stop: AbortSignal): Promise<HouseConversationSyncResult> {
+class SyncRefused extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`house answered HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+async function sync(endpoint: URL, token: string, body: HouseSync, stop: AbortSignal) {
   const timeout = AbortSignal.timeout(REQUEST_MS);
   const response = await fetch(endpoint, {
     method: "POST",
@@ -181,7 +225,7 @@ async function sync(endpoint: URL, token: string, body: HouseSync, stop: AbortSi
   }).catch((error: unknown) => { throw requestError(error, timeout.aborted); });
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
-    throw new Error(`house answered HTTP ${response.status}`);
+    throw new SyncRefused(response.status);
   }
   const result = await response.json().catch((error: unknown) => {
     if (error instanceof SyntaxError) throw new Error("house did not return a sync result");
@@ -209,7 +253,7 @@ async function sync(endpoint: URL, token: string, body: HouseSync, stop: AbortSi
     result.pending.length + (outings?.length ?? 0) + (locations?.length ?? 0) >= PENDING_LIMIT)) {
     throw new Error("house did not return a valid wake request");
   }
-  return result;
+  return { result, photo: response.headers.get(HOUSE_AVATAR_PHOTO_HEADER) === "1" };
 }
 
 function validUtc(value: unknown): boolean {

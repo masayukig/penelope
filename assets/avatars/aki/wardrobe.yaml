@@ -1,0 +1,5 @@
+wearing: outfit-1
+outfits:
+  - id: outfit-1
+    name: グレーのパーカー
+    prompt: "light gray hoodie, hood down,"

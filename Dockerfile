@@ -236,6 +236,7 @@ COPY packages/runner/image/entrypoint.sh /usr/local/bin/penelope-sandbox
 COPY --chmod=0755 packages/runner/image/ask-agent /usr/local/bin/ask-agent
 COPY --chmod=0755 packages/runner/image/house /usr/local/bin/house
 COPY --chmod=0755 packages/runner/image/x-search /usr/local/bin/x-search
+COPY --chmod=0755 packages/runner/image/wardrobe /usr/local/bin/wardrobe
 COPY --chmod=0755 packages/runner/image/penelope-memory-eval /usr/local/bin/penelope-memory-eval
 WORKDIR /opt/penelope/runner
 COPY --from=ts-build /src/packages/runner/package.json ./
@@ -243,6 +244,8 @@ COPY --from=ts-build /src/packages/runner/dist ./dist
 COPY --from=runner-deps /src/node_modules ./node_modules
 COPY --from=ts-build /src/packages/contract/package.json ./node_modules/@penelope/contract/
 COPY --from=ts-build /src/packages/contract/dist ./node_modules/@penelope/contract/dist
+COPY --from=ts-build /src/packages/avatar/package.json ./node_modules/@penelope/avatar/
+COPY --from=ts-build /src/packages/avatar/dist ./node_modules/@penelope/avatar/dist
 # The Slack plugin's drawing, which the runner draws Slack's events with, and
 # its reading CLI (ADR-0029). It has no dependency at run time.
 COPY --from=ts-build /src/packages/slack/package.json ./node_modules/@penelope/slack/
@@ -255,9 +258,7 @@ COPY packages/slack/bin/slackctl /usr/local/bin/slackctl
 # the owner's and the memory's (docs/pod.md, "skill").
 COPY packages/runner/image/skills /opt/penelope/skills
 # `avatar check`, which reads /memory/avatar/ with the backend's own rules
-# (ADR-0036). It has no dependency.
-COPY --from=ts-build /src/packages/avatar/package.json /opt/penelope/avatar/
-COPY --from=ts-build /src/packages/avatar/dist /opt/penelope/avatar/dist
+# (ADR-0036).
 COPY packages/avatar/bin/avatar /usr/local/bin/avatar
 ENV NODE_ENV=production PENELOPE_VERSION=${VERSION} \
     HOME=/home/agent USER=agent \
