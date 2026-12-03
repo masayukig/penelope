@@ -170,9 +170,15 @@ describe("the house's screen in a browser", () => {
       id: randomUUID(), occurred_at: new Date(house.now()).toISOString(), outfit: suit, context,
     }]);
 
-    await page.getByRole("button", { name: /^ペネロペが「黒のパンツスーツ」に着替えました/ }).click({ timeout: 3_000 });
+    const change = page.getByRole("button", { name: /^ペネロペが「黒のパンツスーツ」に着替えました/ });
+    await change.click({ timeout: 3_000 });
     const profile = page.getByRole("dialog", { name: "ペネロペのプロフィール" });
     await profile.getByRole("region", { name: "いまの服" }).getByText(suit.name, { exact: true }).waitFor();
+
+    await profile.getByRole("button", { name: "プロフィールを閉じる" }).click();
+    await profile.waitFor({ state: "hidden" });
+    assert.equal(await field(page, "居間").isVisible(), true);
+    assert.equal(await change.evaluate((button) => document.activeElement === button), true);
   });
 
   it("loads the current outfit's sample in the docked profile", { timeout: 10_000 }, async (t) => {

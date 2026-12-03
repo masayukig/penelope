@@ -1,19 +1,19 @@
 // A stand-in for the house's API for people (docs/house.md), answered through
 // the fetch and the stream the app is given. The test moves the residents,
 // writes to the stream as the house would, and drops the line when it wants.
-import type { HouseAppDevice, HouseConversationViewRequest, HouseEvent, HouseMessage, HousePersonDirectEvent, HousePersonEvent, HousePersonOccupant, HousePersonOutingEvent, HousePersonView, HouseReadRequest, HouseSpeech, HouseSpeechResult } from "@penelope/contract";
+import type { HouseAppDevice, HouseConversationViewRequest, HouseEvent, HouseMessage, HousePersonDirectEvent, HousePersonEvent, HousePersonOccupant, HousePersonOutingEvent, HousePersonView, HouseReadRequest, HouseSpeech, HouseSpeechResult, HouseStreamEventsWithOutfit } from "@penelope/contract";
 
 import type { Source } from "../src/model/session.ts";
 
 type Listener = (message: { data: string }) => void;
 
 class FakeSource implements Source {
-  readonly url: string;
+  readonly url: URL;
   readyState = 0;
   private readonly listeners = new Map<string, Listener[]>();
 
   constructor(url: string) {
-    this.url = url;
+    this.url = new URL(url, "http://house.example.com");
   }
 
   addEventListener(type: string, listener: unknown): void {
@@ -114,7 +114,7 @@ export class FakeHouse {
   readonly open = (url: string): Source => {
     const source = new FakeSource(url);
     this.sources.push(source);
-    if (this.streamStatus !== 200 || (this.rejectOutfitEvents === "stream" && new URL(url, "http://house.example.com").searchParams.has("events"))) {
+    if (this.streamStatusOf(source.url) !== 200) {
       // The browser gives up on an answer that is not 200.
       queueMicrotask(() => {
         source.readyState = 2;
@@ -123,6 +123,10 @@ export class FakeHouse {
     }
     return source;
   };
+
+  private streamStatusOf(url: URL): number {
+    return this.rejectOutfitEvents === "stream" && url.searchParams.has("events") ? 400 : this.streamStatus;
+  }
 
   private get source(): FakeSource {
     const source = this.sources.findLast(({ readyState }) => readyState !== 2);
@@ -158,8 +162,9 @@ export class FakeHouse {
   }
 
   /** The stream brings an event that is in the record already. */
-  tell(event: HousePersonEvent): void {
-    this.source.emit("room", event);
+  tell(event: HouseStreamEventsWithOutfit["room"]): void {
+    const source = this.source;
+    if (event.kind !== "outfit" || source.url.searchParams.get("events") === "outfit") source.emit("room", event);
   }
 
   direct(event: HousePersonDirectEvent, { heard = true } = {}): void {
@@ -260,6 +265,7 @@ export class FakeHouse {
     }
     if (method !== "GET") this.writes.push(`${method} ${url.pathname}`);
     if (url.pathname === "/api/house") return json(this.house);
+    if (url.pathname === "/api/stream") return new Response(null, { status: this.streamStatusOf(url) });
     if (url.pathname === "/api/app/devices" && method === "GET") return json({ devices: this.devices });
     if (url.pathname.startsWith("/api/app/devices/") && method === "DELETE") {
       const id = decodeURIComponent(url.pathname.split("/").at(-1)!);
