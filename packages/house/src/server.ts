@@ -1,17 +1,20 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { HOUSE_AVATAR_PHOTO_HEADER, HOUSE_OWNER_WAKE_HEADER } from "@penelope/contract";
+import { HOUSE_AVATAR_PHOTO_HEADER, HOUSE_OWNER_WAKE_HEADER, HOUSE_STOCK_UPLOAD_MAX_BYTES } from "@penelope/contract";
 import { CALLBACK_PATH } from "@penelope/github-oauth";
 import { GatedAssertion, identify, TokenReview, type SenderCheck } from "@penelope/service-account-auth";
 
 import { ApnsClient, type ApnsSend } from "./apns.ts";
 import type { HouseConfig } from "./config.ts";
 import { Conflict, House, NotFound, type PersonEvent } from "./house.ts";
-import { apnsRegistrationOf, BodyTooLarge, conversationViewOf, InvalidInput, locationOf, messageOf, readOf, replyOf, sampleBytesOf, sampleHashOf, speechOf, syncOf, wakeTimeOf, wantsOutfit } from "./input.ts";
+import { apnsRegistrationOf, BodyTooLarge, cameraShotOf, cameraViewOf, conversationViewOf, framingOf, InvalidInput, locationOf, messageOf,
+  pictureIdOf, readOf, replyOf, sampleBytesOf, sampleHashOf, speechOf, stockProgressOf, stockUploadOf, stockWaitOf, syncOf,
+  wakeTimeOf, wantsOutfit } from "./input.ts";
 import { PeopleLogin } from "./login.ts";
 import { People } from "./people.ts";
 import { Push } from "./push.ts";
+import { StockError } from "./stock.ts";
 import { serveWeb } from "./web.ts";
 
 const ROOM = /^\/v1\/agent\/rooms\/([^/]+)\/(enter|say)$/;
@@ -25,6 +28,10 @@ const PERSON_IMAGE = /^\/api\/images\/([^/]+)$/;
 const AGENT_SAMPLE = /^\/v1\/agent\/wardrobe\/samples\/([^/]+)$/;
 const PERSON_SAMPLE = /^\/api\/agents\/([^/]+)\/samples\/([a-f0-9]{64})$/;
 const DEVICE_PATH = /^\/api\/app\/devices\/([^/]+)$/;
+const STOCK_PICTURE = /^\/v1\/agent\/stock\/pictures\/([^/]+)$/;
+const CAMERA_PICTURE = /^\/api\/camera\/pictures\/([^/]+)$/;
+const CAMERA_IMAGE = /^\/api\/camera\/images\/([^/]+)$/;
+const CAMERA_RETRY = /^\/api\/camera\/agents\/([^/]+)\/retry$/;
 const BODY_LIMIT = 32 * 1024;
 const SPEECH_BODY_LIMIT = 54 * 1024 * 1024;
 const SAMPLE_BODY_LIMIT = 1024 * 1024;
@@ -38,6 +45,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
   const people = new People(house, now, log);
   const login = new PeopleLogin(config.auth.github, house, now, github);
   const origin = config.auth.github?.origin;
+  const shutdown = new AbortController();
   const push = config.apns && origin?.startsWith("https://")
     ? new Push(house, people, origin, new ApnsClient(config.apns, now), log, apnsSend) : undefined;
   if (config.apns !== undefined && !push) {
@@ -53,6 +61,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
       if (error instanceof InvalidInput) return send(response, 400, { error: error.message });
       if (error instanceof Conflict) return send(response, 409, { error: error.message });
       if (error instanceof NotFound) return send(response, 404, { error: error.message });
+      if (error instanceof StockError) return send(response, error.status, { error: error.message });
       if (error instanceof WrongMediaType) return send(response, 415, { error: "expected application/json" });
       if (error instanceof BodyTooLarge) {
         response.setHeader("connection", "close");
@@ -81,6 +90,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
   return {
     port: (server.address() as AddressInfo).port,
     close: () => closing ??= new Promise<void>((resolve, reject) => {
+      shutdown.abort();
       push?.close();
       people.close();
       server.close((error) => {
@@ -115,7 +125,12 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const locate = path === "/v1/agent/locate" && method === "POST";
     const image = method === "GET" ? AGENT_IMAGE.exec(path) : null;
     const sample = method === "PUT" ? AGENT_SAMPLE.exec(path)?.[1] : undefined;
-    if (!view && !leave && !sync && !reply && !locate && !image && !sample && !(room && method === "POST")) return send(response, 404, { error: "not found" });
+    const stock = path === "/v1/agent/stock" && method === "GET";
+    const progress = path === "/v1/agent/stock/progress" && method === "PUT";
+    const stockPicture = method === "PUT" || method === "DELETE" ? STOCK_PICTURE.exec(path)?.[1] : undefined;
+    if (!view && !leave && !sync && !reply && !locate && !image && !sample && !stock && !progress && !stockPicture && !(room && method === "POST")) {
+      return send(response, 404, { error: "not found" });
+    }
 
     const identity = await identify(checks, request.headers);
     if (identity.kind === "unavailable") return send(response, 503, { error: "authentication is unavailable" });
@@ -125,6 +140,41 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     if (view) return send(response, 200, house.view(agent, now()));
     if (locate) return send(response, 200, house.locate(agent, now()));
     if (image) return sendImage(response, house.agentImage(agent, image[1]!, now()));
+    if (stock || progress || stockPicture) {
+      if (!agent.owner) throw new Conflict("owner-not-configured");
+      if (stock) {
+        const { after, waitMs } = stockWaitOf(new URLSearchParams(raw.slice(path.length + 1)));
+        if (after !== undefined && waitMs > 0 && !response.destroyed) {
+          const cancel = new AbortController();
+          const abort = () => cancel.abort();
+          response.once("close", abort);
+          try {
+            await house.waitForStock(agent, after, waitMs, AbortSignal.any([cancel.signal, shutdown.signal]));
+          } finally {
+            response.off("close", abort);
+          }
+        }
+        if (!response.destroyed) send(response, 200, house.agentStock(agent));
+        return;
+      }
+      if (progress) {
+        house.setStockProgress(agent, stockProgressOf(await readJson(request)), now());
+        people.publish();
+        return send(response, 204);
+      }
+      const id = pictureIdOf(stockPicture);
+      if (method === "DELETE") {
+        house.retirePicture(agent, id, now());
+        people.publish();
+        return send(response, 204);
+      }
+      const upload = stockUploadOf(await readJson(request, HOUSE_STOCK_UPLOAD_MAX_BYTES));
+      try {
+        return send(response, house.putPicture(agent, id, upload, now()));
+      } finally {
+        people.publish();
+      }
+    }
     if (sample !== undefined) {
       house.putSample(agent, sampleHashOf(sample), sampleBytesOf(await readJson(request, SAMPLE_BODY_LIMIT)), now());
       people.publish();
@@ -216,7 +266,13 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const companionId = method === "PUT" || method === "DELETE" ? OUTING_COMPANION.exec(path)?.[1] : undefined;
     const wakeId = method === "POST" ? OWNER_WAKE.exec(path)?.[1] : undefined;
     const setForeground = path === "/api/stream/view" && method === "PUT";
-    if (!read && !leave && !post && !markRead && !listDevices && !deviceId && !pushRegistration && !setForeground && !setLocationSender && !uploadLocation && !companionId && !wakeId) {
+    const cameraView = path === "/api/camera/view" && method === "PUT";
+    const cameraShot = path === "/api/camera/shots" && method === "POST";
+    const discard = method === "DELETE" ? CAMERA_PICTURE.exec(path)?.[1] : undefined;
+    const cameraImage = method === "GET" ? CAMERA_IMAGE.exec(path)?.[1] : undefined;
+    const cameraRetry = method === "POST" ? CAMERA_RETRY.exec(path)?.[1] : undefined;
+    const camera = cameraView || cameraShot || discard || cameraImage || cameraRetry;
+    if (!read && !leave && !post && !markRead && !listDevices && !deviceId && !pushRegistration && !setForeground && !setLocationSender && !uploadLocation && !companionId && !wakeId && !camera) {
       return send(response, 404, { error: "not found" });
     }
     const credential = login.credential(request);
@@ -333,6 +389,28 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
 
     const connection = request.headers["x-house-connection"];
     const id = typeof connection === "string" ? connection : undefined;
+    if (camera) {
+      if (cameraImage) {
+        const copy = house.cameraImage(person, cameraImage);
+        noteUse();
+        return sendImage(response, copy);
+      }
+      if (!bearer && !sameOrigin) return send(response, 403, { error: "wrong-origin" });
+      if (cameraView) {
+        const body = cameraViewOf(await readJson(request));
+        if (!login.credential(request)) return send(response, 401, { error: "unauthorized" });
+        const materials = people.setCamera(credential, id, body);
+        return materials ? success(200, materials) : success(204);
+      }
+      if (cameraShot) {
+        const shot = cameraShotOf(await readJson(request));
+        if (!login.credential(request)) return send(response, 401, { error: "unauthorized" });
+        house.cameraShot(person, shot, now());
+      } else if (discard) house.discardPicture(person, pictureIdOf(discard), framingOf(query), now());
+      else house.retryPictures(person, cameraRetry!);
+      people.publish();
+      return success(204);
+    }
     if (setForeground) {
       if (!bearer && !sameOrigin) return send(response, 403, { error: "wrong-origin" });
       const conversation = conversationViewOf(await readJson(request));

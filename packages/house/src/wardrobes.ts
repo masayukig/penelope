@@ -80,6 +80,20 @@ export class Wardrobes {
     return { references, removed };
   }
 
+  current(subject: string): HouseWardrobeView | undefined {
+    const row = this.db.prepare(`
+      SELECT w.outfit_sample, w.named_poses, w.source FROM agent_wardrobes w JOIN agent_status s USING (subject)
+      WHERE w.subject = ? AND w.avatar_revision = s.avatar_revision AND w.outfit_id IS s.outfit_id
+    `).get(subject) as { outfit_sample: string | null; named_poses: string; source: string } | undefined;
+    if (!row) return;
+    return { named_poses: JSON.parse(row.named_poses) as HouseWardrobeView["named_poses"],
+      source: JSON.parse(row.source) as HouseWardrobeView["source"], ...(row.outfit_sample === null ? {} : { outfit_sample: row.outfit_sample }) };
+  }
+
+  hasSample(subject: string, hash: string): boolean {
+    return this.db.prepare("SELECT 1 FROM wardrobe_samples WHERE subject = ? AND sha256 = ?").get(subject, hash) !== undefined;
+  }
+
   outfit(subject: string): HouseOutfit | undefined {
     const row = this.db.prepare(`
       SELECT s.outfit_id, s.outfit_name, s.outfit_changed_ms, sample.sha256
