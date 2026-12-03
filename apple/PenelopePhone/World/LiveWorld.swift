@@ -158,7 +158,10 @@ final class LiveWorld: AppWorld {
             var stream = request(origin, "api/stream", token: token)
             stream.timeoutInterval = 60
             stream.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            let (bytes, response) = try await session.bytes(for: stream)
+            var (bytes, response) = try await session.bytes(for: requestingOutfit(stream))
+            if let http = response as? HTTPURLResponse, rejectsOptionalEvents(http.statusCode) {
+                (bytes, response) = try await session.bytes(for: stream)
+            }
             guard let http = response as? HTTPURLResponse else { return .failed }
             if http.statusCode == 401 { return .unauthorized }
             guard http.statusCode == 200, http.mimeType == "text/event-stream" else { return .failed }
@@ -212,6 +215,7 @@ final class LiveWorld: AppWorld {
             case .locationReads: (path, method) = (["api", "location", "reads"], "GET")
             case .locationPresence: (path, method) = (["api", "house"], "GET")
             case .media(.attachment(let id)): (path, method) = (["api", "images", id], "GET")
+            case .media(.sample(let agent, let digest)): (path, method) = (["api", "agents", agent, "samples", digest], "GET")
             case .media(.avatar): return .failed(status: nil, reason: nil)
             }
             guard var url = URLComponents(url: origin, resolvingAgainstBaseURL: false), url.scheme == "https" else {
@@ -232,7 +236,14 @@ final class LiveWorld: AppWorld {
                 request.httpBody = body
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
-            let (body, status) = try await send(request)
+            var body: Data
+            var status: Int
+            if case .history = operation {
+                (body, status) = try await send(requestingOutfit(request))
+                if rejectsOptionalEvents(status) { (body, status) = try await send(request) }
+            } else {
+                (body, status) = try await send(request)
+            }
             switch (operation, status) {
             case (.history, 200): return .history(try HouseHistory.decode(body))
             case (.enter, 200): return .entered(try HouseSnapshot.decode(body))
@@ -247,6 +258,15 @@ final class LiveWorld: AppWorld {
             return .failed(status: nil, reason: nil)
         }
     }
+
+    private func requestingOutfit(_ request: URLRequest) -> URLRequest {
+        guard let url = request.url else { return request }
+        var result = request
+        result.url = url.appending(queryItems: [URLQueryItem(name: "events", value: "outfit")])
+        return result
+    }
+
+    private func rejectsOptionalEvents(_ status: Int) -> Bool { [400, 404, 422].contains(status) }
 
     private func fetchImage(_ original: URLRequest, using session: URLSession) async throws -> HouseRequestResult {
         var request = original

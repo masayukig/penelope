@@ -36,7 +36,7 @@ public struct HouseConversationEvent: Decodable, Equatable, Sendable {
     public struct Attachment: Decodable, Equatable, Sendable { let id: String; let name: String }
     public struct Outing: Decodable, Equatable, Sendable { public let ownerId: String }
     public enum Kind: String, Decodable, Sendable {
-        case speech, enter, leave, join
+        case speech, enter, leave, join, outfit
         case returned = "return"
     }
     public enum Delivery: String, Decodable, Sendable { case pending, delivered, expired }
@@ -54,14 +54,17 @@ public struct HouseConversationEvent: Decodable, Equatable, Sendable {
     let to: [String]?
     let images: [Attachment]?
     let deliveryStatus: Delivery?
+    let outfit: HouseSnapshot.OutfitRef?
 
     var conversation: ConversationRef? {
         switch (room, dm, outing, kind) {
         case (.some(let room), nil, nil, .speech), (.some(let room), nil, nil, .enter), (.some(let room), nil, nil, .leave):
             .room(room.id)
-        case (nil, .some(let dm), nil, .speech): .dm(dm.agentId)
+        case (.some(let room), nil, nil, .outfit): .room(room.id)
+        case (nil, .some(let dm), nil, .speech), (nil, .some(let dm), nil, .outfit): .dm(dm.agentId)
         case (nil, nil, .some, .speech), (nil, nil, .some, .join), (nil, nil, .some, .leave), (nil, nil, .some, .returned):
             .outing
+        case (nil, nil, .some, .outfit): .outing
         default: nil
         }
     }
@@ -88,6 +91,7 @@ public struct HouseSpeechResult: Decodable, Equatable, Sendable {
 public enum HouseMedia: Hashable, Sendable {
     case attachment(String)
     case avatar(URL)
+    case sample(agent: String, digest: String)
 }
 
 public struct HouseImageUpload: Encodable, Equatable, Sendable {

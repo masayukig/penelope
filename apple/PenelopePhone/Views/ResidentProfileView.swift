@@ -39,6 +39,24 @@ struct ProfileAvatarButton<Face: View>: View {
     }
 }
 
+struct OutfitSampleView: View {
+    let media: MediaProps?
+    let send: EventSink
+
+    var body: some View {
+        Group {
+            if let data = media?.data, let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: "person.crop.rectangle").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 52, height: 60)
+        .task(id: media?.load) { if let event = media?.load { send(event) } }
+        .accessibilityLabel("見本")
+    }
+}
+
 private struct ResidentProfileView: View {
     let props: ResidentProfileProps
     let send: EventSink
@@ -59,7 +77,15 @@ private struct ResidentProfileView: View {
                     }
                 }
                 if let activity = props.activity { Text(activity).font(.subheadline) }
-                if let mood = props.mood { Text(mood).font(.body) }
+                if let mood = props.mood {
+                    HStack(spacing: 8) {
+                        if let face = props.moodFace {
+                            AvatarView(initial: props.initial, media: face, size: 28, send: send)
+                                .accessibilityHidden(true)
+                        }
+                        Text(mood).font(.body)
+                    }
+                }
                 if let sleepiness = props.sleepiness {
                     HStack(spacing: 8) {
                         Text("眠気")
@@ -71,6 +97,20 @@ private struct ResidentProfileView: View {
                     .frame(maxWidth: 220)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(sleepiness.accessibilityLabel)
+                }
+                if let outfit = props.outfit {
+                    HStack(spacing: 12) {
+                        if let sample = outfit.sample {
+                            OutfitSampleView(media: sample, send: send)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("いまの服").font(.caption).foregroundStyle(Palette.textSecondary)
+                            Text(outfit.name).font(.subheadline.weight(.semibold))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(12)
+                    .background(Palette.neutral, in: .rect(cornerRadius: 12))
                 }
                 if let wake = props.wake {
                     VStack(alignment: detailed ? .leading : .center, spacing: 4) {

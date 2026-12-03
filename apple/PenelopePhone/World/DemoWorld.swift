@@ -271,6 +271,7 @@
                 if id == "landscape" { return .media(Self.landscape) }
                 if let data = sentImages[id] { return .media(data) }
                 return .failed(status: 404, reason: nil)
+            case .media(.sample): return .failed(status: 404, reason: nil)
             case .media(.avatar(let url)):
                 let name = url.lastPathComponent
                 return .media(Self.face(smiling: name == "happy.png", sleeping: name == "sleepy.png"))

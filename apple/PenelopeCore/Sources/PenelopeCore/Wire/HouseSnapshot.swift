@@ -29,6 +29,18 @@ public struct HouseSnapshot: Decodable, Equatable, Sendable {
         public var lastSpeech: SpeechPreview?
     }
 
+    public struct OutfitRef: Decodable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+    }
+
+    public struct Outfit: Decodable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let changedAt: String
+        public let sample: String?
+    }
+
     public struct Resident: Decodable, Equatable, Sendable {
         public enum Kind: String, Decodable, Sendable { case person, agent }
 
@@ -41,12 +53,14 @@ public struct HouseSnapshot: Decodable, Equatable, Sendable {
         public var avatarUrls: [String: String]?
         public var personalUrl: String?
         public var expression: String?
+        public var outfit: Outfit?
     }
 
     public struct Status: Decodable, Equatable, Sendable {
         public var sleep: Sleep
         public var activity: String?
         public var mood: String?
+        public var moodFace: String?
         public var sleepiness: Double?
     }
 

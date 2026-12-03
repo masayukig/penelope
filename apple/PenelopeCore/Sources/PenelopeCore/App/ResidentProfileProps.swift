@@ -33,12 +33,19 @@ public struct ResidentProfileProps: Equatable, Sendable {
         public let accessibilityLabel: String
     }
 
+    public struct Outfit: Equatable, Sendable {
+        public let name: String
+        public let sample: MediaProps?
+    }
+
     public let name: String
     public let initial: String
     public let avatar: MediaProps?
     public let state: String?
     public let activity: String?
     public let mood: String?
+    public let moodFace: MediaProps?
+    public let outfit: Outfit?
     public let sleepiness: Sleepiness?
     public let wake: WakeControlProps?
     public let location: String?
@@ -73,7 +80,7 @@ extension AppProps {
             return ResidentProfileProps(name: resident.name, initial: initial,
                 avatar: WebLink.url(resident.avatarUrl).map { media(.avatar($0), state: state) },
                 state: status,
-                activity: nil, mood: nil, sleepiness: nil, wake: nil, location: nil,
+                activity: nil, mood: nil, moodFace: nil, outfit: nil, sleepiness: nil, wake: nil, location: nil,
                 whereabouts: isOwner ? whereabouts(home, state: state, calendar: calendar, now: now) : nil,
                 direct: nil, personalPage: nil, companion: nil, close: close)
         }
@@ -98,9 +105,16 @@ extension AppProps {
             return ResidentProfileProps.Sleepiness(fraction: percent / 100, text: String(number),
                 accessibilityLabel: "眠気 \(number)（上限は 100）")
         }
+        let moodFace = mood.flatMap { _ in
+            status?.moodFace.flatMap { face(resident, expression: $0) }.map { media(.avatar($0), state: state) }
+        }
+        let outfit = resident.outfit.map { outfit in
+            ResidentProfileProps.Outfit(name: outfit.name,
+                sample: outfit.sample.map { media(.sample(agent: resident.id, digest: $0), state: state) })
+        }
         return ResidentProfileProps(name: resident.name, initial: initial,
             avatar: portrait.map { media(.avatar($0), state: state) }, state: label,
-            activity: sleeping ? nil : activity(status?.activity), mood: mood, sleepiness: sleepiness,
+            activity: sleeping ? nil : activity(status?.activity), mood: mood, moodFace: moodFace, outfit: outfit, sleepiness: sleepiness,
             wake: wakeControl(state, resident: resident, direct: direct, sleep: status?.sleep),
             location: room.map { "\($0.name)にいる" } ?? "出かけている", whereabouts: nil,
             direct: directLink(resident, in: home), personalPage: WebLink.url(resident.personalUrl).map(personalPage),
