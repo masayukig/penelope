@@ -116,6 +116,7 @@ public enum HouseStreamMessage: Equatable, Sendable {
     case ready(connection: String, house: HouseSnapshot)
     case house(HouseSnapshot)
     case conversation(HouseConversationEvent)
+    case camera(HouseCamera)
 
     public static func decode(_ event: ServerSentEvent) -> Self? {
         let data = Data(event.data.utf8)
@@ -126,6 +127,8 @@ public enum HouseStreamMessage: Equatable, Sendable {
             return .ready(connection: ready.connection, house: ready.house)
         case "house":
             return (try? HouseSnapshot.decode(data)).map(Self.house)
+        case "camera":
+            return (try? HouseCamera.decode(data)).map(Self.camera)
         case "room", "dm", "outing":
             guard let row = try? HouseSnapshot.decoder().decode(HouseConversationEvent.self, from: data) else { return nil }
             switch (event.event, row.conversation) {

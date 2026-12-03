@@ -1,4 +1,3 @@
-import AVFoundation
 import PenelopeCore
 import PhotosUI
 import SwiftUI
@@ -20,11 +19,9 @@ struct TalkComposer: View {
     let props: ComposerProps
     let send: ComposerSink
     let focused: FocusState<Bool>.Binding
-    // SwiftUI owns the auxiliary menu, system pickers and the camera permission alert.
+    // SwiftUI owns the auxiliary menu and system photo picker.
     @State private var showingActions = false
     @State private var photoSelection: [PhotosPickerItem] = []
-    @State private var showingCamera = false
-    @State private var showingCameraDenied = false
 
     var body: some View {
         let send = self.send
@@ -105,18 +102,6 @@ struct TalkComposer: View {
             showingActions = false
             send(.images(.photos(selection), props.importImages))
         }
-        .fullScreenCover(isPresented: $showingCamera) {
-            CameraPicker(usePhoto: { photo in
-                showingCamera = false
-                send(.images(.camera(photo), props.importImages))
-            }, cancel: { showingCamera = false })
-            .ignoresSafeArea()
-        }
-        .alert("カメラを使えません", isPresented: $showingCameraDenied) {
-            Button("閉じる", role: .cancel) {}
-        } message: {
-            Text("iPhone の設定でカメラへのアクセスを許可すると、撮影した写真を添付できます。")
-        }
     }
 
     private func imagePreviews(_ events: EventSink) -> some View {
@@ -178,7 +163,6 @@ struct TalkComposer: View {
         Button { showingActions = true } label: { toolbarIcon("plus", fill: Palette.neutral) }
             .buttonStyle(.plain)
             .accessibilityLabel("添付")
-            .disabled(!props.enabled)
             .popover(isPresented: $showingActions) {
                 attachmentActions
                     .presentationCompactAdaptation(.popover)
@@ -193,15 +177,14 @@ struct TalkComposer: View {
                     .frame(minHeight: Layout.targetSize)
             }
             .disabled(!props.canAttachImages)
-            #if !targetEnvironment(simulator)
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button(action: openCamera) {
-                        Label("カメラ", systemImage: "camera")
-                            .frame(minHeight: Layout.targetSize)
-                    }
-                    .disabled(!props.canAttachImages)
-                }
-            #endif
+            Button {
+                showingActions = false
+                send(.event(props.camera.event))
+            } label: {
+                Label(props.camera.label, systemImage: "camera")
+                    .frame(minHeight: Layout.targetSize)
+            }
+            .disabled(!props.camera.enabled)
             PasteButton(supportedContentTypes: [.image]) { providers in
                 showingActions = false
                 send(.images(.paste(providers), props.importImages))
@@ -210,18 +193,6 @@ struct TalkComposer: View {
             .disabled(!props.canAttachImages)
         }
         .padding(12)
-    }
-
-    private func openCamera() {
-        showingActions = false
-        Task { @MainActor in
-            let allowed = switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .authorized: true
-            case .notDetermined: await AVCaptureDevice.requestAccess(for: .video)
-            default: false
-            }
-            if allowed { showingCamera = true } else { showingCameraDenied = true }
-        }
     }
 
     private func recipientMenu(_ props: RecipientPickerProps, _ events: EventSink) -> some View {

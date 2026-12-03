@@ -88,6 +88,7 @@ public struct ComposerProps: Equatable, Sendable {
     public var imageNotices: [String]
     public var imageSelectionLimit: Int
     public var canAttachImages: Bool
+    public var camera: ActionProps
     public var sendProgress: String?
     public var showsSendWhenCollapsed: Bool
     public var send: ActionProps
@@ -291,6 +292,7 @@ extension AppProps {
                     remove: ActionProps(label: "\(image.original.name) を外す", event: .removeDraftImage(ref, image.id)))
             }, imageSizes: imageSizes, imageNotices: imageNotices(log), imageSelectionLimit: max(1, imageSlots),
             canAttachImages: enabled && log.importingImages == nil && imageSlots > 0,
+            camera: .init(label: "カメラ", event: .camera(.open(ref, resident: nil))),
             sendProgress: sendProgress, showsSendWhenCollapsed: !log.draft.text.isEmpty || !log.draft.images.isEmpty,
             send: ActionProps(label: "送る", event: .sendMessage(ref),
                 enabled: enabled && log.sending == nil && log.importingImages == nil && !log.draft.textForSending.isEmpty)) : nil

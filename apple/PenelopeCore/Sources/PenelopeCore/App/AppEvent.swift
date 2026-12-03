@@ -1,6 +1,7 @@
 import Foundation
 
 public enum AppEvent: Equatable, Sendable {
+    indirect case camera(CameraEvent)
     case launched, becameActive, movedToBackground
     case houseLoaded(URL?, hasCredential: Bool, imageSize: ComposerImageSize = .standard)
     case settingsOpened, settingsClosed

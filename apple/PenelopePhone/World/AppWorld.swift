@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PenelopeCore
 
@@ -15,6 +16,12 @@ protocol AppWorld {
         message: @MainActor (HouseStreamMessage) -> Void
     ) async -> ConnectionEnd
     func request(_ operation: HouseRequest, at origin: URL) async -> HouseRequestResult
+    var cameraSession: AVCaptureSession? { get }
+    func startCamera(facing: CameraFacing) async -> CameraHardwareStatus
+    func stopCamera()
+    func takePhoto(_ capture: CameraCapture) async -> (ComposerImageImport?, Bool)
+    func restoreCameraShots() -> [CameraShotNotice]
+    func storeCameraShots(_ notices: [CameraShotNotice])
     func restoreLocation(at origin: URL) -> LocationCheckpoint?
     func saveLocation(_ checkpoint: LocationCheckpoint?, at origin: URL)
     func observeLocation(_ sink: EventSink)

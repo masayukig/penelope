@@ -36,6 +36,7 @@ public struct ResidentProfileProps: Equatable, Sendable {
     public struct Outfit: Equatable, Sendable {
         public let name: String
         public let sample: MediaProps?
+        public let changed: String?
     }
 
     public let name: String
@@ -46,6 +47,7 @@ public struct ResidentProfileProps: Equatable, Sendable {
     public let mood: String?
     public let moodFace: MediaProps?
     public let outfit: Outfit?
+    public let camera: ActionProps?
     public let sleepiness: Sleepiness?
     public let wake: WakeControlProps?
     public let location: String?
@@ -80,7 +82,7 @@ extension AppProps {
             return ResidentProfileProps(name: resident.name, initial: initial,
                 avatar: WebLink.url(resident.avatarUrl).map { media(.avatar($0), state: state) },
                 state: status,
-                activity: nil, mood: nil, moodFace: nil, outfit: nil, sleepiness: nil, wake: nil, location: nil,
+                activity: nil, mood: nil, moodFace: nil, outfit: nil, camera: nil, sleepiness: nil, wake: nil, location: nil,
                 whereabouts: isOwner ? whereabouts(home, state: state, calendar: calendar, now: now) : nil,
                 direct: nil, personalPage: nil, companion: nil, close: close)
         }
@@ -106,15 +108,20 @@ extension AppProps {
                 accessibilityLabel: "眠気 \(number)（上限は 100）")
         }
         let moodFace = mood.flatMap { _ in
-            status?.moodFace.flatMap { face(resident, expression: $0) }.map { media(.avatar($0), state: state) }
+            (status?.moodFace ?? (resident.outfit == nil ? nil : "neutral"))
+                .flatMap { face(resident, expression: $0) }.map { media(.avatar($0), state: state) }
+        }
+        let camera = home.cameraConversation(for: ref).map {
+            ActionProps(label: "一緒に撮る", event: .camera(.open($0, resident: ref.id)))
         }
         let outfit = resident.outfit.map { outfit in
             ResidentProfileProps.Outfit(name: outfit.name,
-                sample: outfit.sample.map { media(.sample(agent: resident.id, digest: $0), state: state) })
+                sample: outfit.sample.map { media(.sample(agent: resident.id, digest: $0), state: state) },
+                changed: wakeTime(outfit.changedAt, calendar: calendar).map { "\($0) に着替えました" })
         }
         return ResidentProfileProps(name: resident.name, initial: initial,
             avatar: portrait.map { media(.avatar($0), state: state) }, state: label,
-            activity: sleeping ? nil : activity(status?.activity), mood: mood, moodFace: moodFace, outfit: outfit, sleepiness: sleepiness,
+            activity: sleeping ? nil : activity(status?.activity), mood: mood, moodFace: moodFace, outfit: outfit, camera: camera, sleepiness: sleepiness,
             wake: wakeControl(state, resident: resident, direct: direct, sleep: status?.sleep),
             location: room.map { "\($0.name)にいる" } ?? "出かけている", whereabouts: nil,
             direct: directLink(resident, in: home), personalPage: WebLink.url(resident.personalUrl).map(personalPage),

@@ -166,7 +166,7 @@ extension AppState {
 
     var foregroundConversation: ConversationRef? {
         guard sceneActive, !inBackground, !showingSettings, !confirmingRemoval,
-            talk.imageShown == nil, talk.profile == nil, !talk.showingResidents else { return nil }
+            talk.imageShown == nil, talk.profile == nil, !talk.showingResidents, camera.session == nil else { return nil }
         return talk.selected
     }
 }

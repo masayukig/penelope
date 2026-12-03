@@ -47,6 +47,7 @@ public struct AppState: Equatable, Sendable {
     var wakeAttempt = 0
     var push = PushState()
     var location = LocationState()
+    var camera = CameraState()
 
     public init() {}
 }

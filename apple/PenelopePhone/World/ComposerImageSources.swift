@@ -9,13 +9,11 @@ import UniformTypeIdentifiers
 enum ComposerImageSources {
     case photos([PhotosPickerItem])
     case paste([NSItemProvider])
-    case camera(CameraPhoto?)
 
     var count: Int {
         switch self {
         case .photos(let items): items.count
         case .paste(let providers): providers.count
-        case .camera: 1
         }
     }
 
@@ -31,9 +29,6 @@ enum ComposerImageSources {
             for provider in providers.prefix(limit) {
                 results.append(await pasteImage(provider))
             }
-        case .camera(let photo):
-            guard let photo else { return [.rejected(.unreadable)] }
-            return [await Task.detached(priority: .userInitiated) { photo.read() }.value]
         }
         return results
     }
@@ -51,7 +46,7 @@ enum ComposerImageSources {
     }
 }
 
-private struct PickedImage: Transferable {
+struct PickedImage: Transferable {
     let result: ComposerImageImport
 
     static var transferRepresentation: some TransferRepresentation {
@@ -93,26 +88,5 @@ private struct PickedImage: Transferable {
         let filename = name.map { $0.contains(".") ? $0 : "\($0).\(suffix)" } ?? "画像.\(suffix)"
         return isHEIC ? .heic(name: filename, data: data, preview: preview, longEdge: longEdge)
             : .image(name: filename, data: data, preview: preview, longEdge: longEdge)
-    }
-}
-
-struct CameraPhoto: Sendable {
-    let image: CGImage
-    let orientation: CGImagePropertyOrientation
-    let metadata: Data?
-
-    fileprivate func read() -> ComposerImageImport {
-        var properties = metadata.flatMap {
-            (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
-        } ?? [:]
-        properties[kCGImagePropertyOrientation as String] = orientation.rawValue
-        if var tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-            tiff[kCGImagePropertyTIFFOrientation as String] = orientation.rawValue
-            properties[kCGImagePropertyTIFFDictionary as String] = tiff
-        }
-        guard let data = ComposerImageEncoder.encode(image, as: .jpeg, properties: properties, quality: 0.9) else {
-            return .rejected(.unreadable)
-        }
-        return PickedImage.prepare(data, name: "写真.jpg")
     }
 }

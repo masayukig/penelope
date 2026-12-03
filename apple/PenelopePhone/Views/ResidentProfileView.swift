@@ -2,13 +2,14 @@ import PenelopeCore
 import SwiftUI
 
 extension View {
-    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink) -> some View {
+    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink, camera: CameraPresentation) -> some View {
         sheet(isPresented: Binding(get: { props != nil }, set: {
             if !$0, let props { send(props.close.event) }
         })) {
             if let props {
                 ResidentProfileView(props: props, send: send)
-                    .presentationDetents(props.whereabouts == nil && props.companion == nil ? [.medium, .large] : [.large])
+                    .houseCamera(camera)
+                    .presentationDetents(props.whereabouts == nil && props.companion == nil && props.outfit == nil ? [.medium, .large] : [.large])
                     .presentationDragIndicator(.visible)
             }
         }
@@ -42,6 +43,8 @@ struct ProfileAvatarButton<Face: View>: View {
 struct OutfitSampleView: View {
     let media: MediaProps?
     let send: EventSink
+    var width: CGFloat = 52
+    var height: CGFloat = 60
 
     var body: some View {
         Group {
@@ -51,7 +54,7 @@ struct OutfitSampleView: View {
                 Image(systemName: "person.crop.rectangle").foregroundStyle(.secondary)
             }
         }
-        .frame(width: 52, height: 60)
+        .frame(width: width, height: height)
         .task(id: media?.load) { if let event = media?.load { send(event) } }
         .accessibilityLabel("見本")
     }
@@ -101,17 +104,25 @@ private struct ResidentProfileView: View {
                 if let outfit = props.outfit {
                     HStack(spacing: 12) {
                         if let sample = outfit.sample {
-                            OutfitSampleView(media: sample, send: send)
+                            OutfitSampleView(media: sample, send: send, width: 76, height: 100)
+                                .padding(6)
+                                .background(Palette.surface, in: .rect(cornerRadius: 9))
+                                .overlay(alignment: .topLeading) {
+                                    Text("見本").font(.caption2.bold()).padding(5).accessibilityHidden(true)
+                                }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Text("いまの服").font(.caption).foregroundStyle(Palette.textSecondary)
                             Text(outfit.name).font(.subheadline.weight(.semibold))
+                            if let changed = outfit.changed { Text(changed).font(.caption).foregroundStyle(Palette.textSecondary) }
+                            if let camera = props.camera { TalkButton(action: camera, send: send) }
                         }
                         Spacer(minLength: 0)
                     }
                     .padding(12)
                     .background(Palette.neutral, in: .rect(cornerRadius: 12))
                 }
+                if props.outfit == nil, let camera = props.camera { TalkButton(action: camera, send: send) }
                 if let wake = props.wake {
                     VStack(alignment: detailed ? .leading : .center, spacing: 4) {
                         HStack {
