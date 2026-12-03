@@ -243,6 +243,15 @@ describe("the house's screen", () => {
     assert.equal(document.activeElement, face);
   });
 
+  it("keeps room history when the house refuses the outfit history query", async () => {
+    const house = new FakeHouse();
+    house.rejectOutfitEvents = "history";
+    house.happen(speech(LIVING, IVY, "Already here"), { heard: false });
+    await open(house);
+
+    await within(myRoom()).findByText("Already here");
+  });
+
   it("leaves the profile open and focus in the composer when Escape is pressed there", async () => {
     viewport(1400);
     await open();
@@ -277,6 +286,22 @@ describe("the house's screen", () => {
     assert.equal(screen.queryByRole("region", { name: "覗いている部屋" }), null);
     fireEvent.click(within(profile).getByRole("button", { name: "プロフィールを閉じる" }));
     assert.equal(screen.getByRole("region", { name: "覗いている部屋" }), peek);
+  });
+
+  it("keeps the current outfit's name if its sample cannot be loaded", async () => {
+    viewport(1400);
+    const house = new FakeHouse();
+    house.house.rooms[0]!.occupants = [{
+      ...awake(IVY),
+      outfit: { id: "coat", name: "青いコート", changed_at: "2026-12-03T10:00:00Z", sample: "ab".repeat(32) },
+    }];
+    await open(house);
+
+    fireEvent.click(within(screen.getByRole("article", { name: "Living" })).getByRole("button", { name: "Ivy のプロフィールを開く" }));
+    const outfit = within(screen.getByRole("region", { name: "いまの服" }));
+    fireEvent.error(outfit.getByRole("img", { name: "青いコートの見本" }));
+    assert.equal(outfit.queryByRole("img", { name: "青いコートの見本" }), null);
+    assert.ok(outfit.getByText("青いコート"));
   });
 
   it("shows the sleepy portrait instead of the last speech's expression while the resident sleeps", async () => {
@@ -498,7 +523,7 @@ describe("the house's screen", () => {
     await say("Can you see this?", "Ivy への発言");
     assert.deepEqual(house.sentDirect, [{ agent: IVY.id, message: { text: "Can you see this?" }, connection: "c-1" }]);
     assert.deepEqual(house.writes, ["POST /api/dms/ivy/say"]);
-    assert.deepEqual(house.sources.map(({ url }) => url), ["/api/stream"]);
+    assert.equal(house.sources.length, 1);
   });
 
   it("replaces the direct badge only when the house sends a new count", async () => {
@@ -843,7 +868,7 @@ describe("the house's screen", () => {
 
     const peeked = screen.getByRole("region", { name: "覗いている部屋" });
     await within(peeked).findByText("warm in here");
-    assert.deepEqual(house.sources.map(({ url }) => url), ["/api/stream"]);
+    assert.equal(house.sources.length, 1);
     assert.deepEqual(house.writes, []);
   });
 

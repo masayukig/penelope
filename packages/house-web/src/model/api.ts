@@ -1,6 +1,6 @@
 // The house's API for people (docs/house.md, 人の画面の API). To enter, to
 // leave and to speak carry the connection of the stream open in this tab.
-import type { HouseAppDevicesResponse, HouseConversationViewRequest, HouseDirectHistory, HouseHistory, HouseLocationReadsResponse, HouseOutingHistory, HousePersonView, HouseReadRequest, HouseSpeech, HouseSpeechResult, HouseWakeAccepted, HouseWakeRequest } from "@penelope/contract";
+import type { HouseAppDevicesResponse, HouseConversationViewRequest, HouseDirectHistoryWithOutfit, HouseLocationReadsResponse, HouseOutingHistoryWithOutfit, HousePersonView, HouseReadRequest, HouseRoomHistoryWithOutfit, HouseSpeech, HouseSpeechResult, HouseWakeAccepted, HouseWakeRequest } from "@penelope/contract";
 
 import type { Conversation } from "./log.ts";
 
@@ -23,7 +23,7 @@ export class Refused extends Error {
 export type Api = {
   house: () => Promise<HousePersonView>;
   /** A page of a room's record, newest first. `before` is the cursor the page read before it gave. */
-  history: (conversation: Conversation, before?: string) => Promise<HouseHistory | HouseDirectHistory | HouseOutingHistory>;
+  history: (conversation: Conversation, before?: string) => Promise<HouseRoomHistoryWithOutfit | HouseDirectHistoryWithOutfit | HouseOutingHistoryWithOutfit>;
   read: (conversation: Conversation, body: HouseReadRequest) => Promise<void>;
   view: (body: HouseConversationViewRequest, connection: string) => Promise<void>;
   enter: (room: string, connection: string) => Promise<HousePersonView>;
@@ -59,8 +59,20 @@ export function createApi(fetch: Fetch): Api {
   const pathOf = ({ kind, id }: Conversation) => kind === "room" ? room(id) : kind === "outing" ? "/api/outing" : `/api/dms/${encodeURIComponent(id)}`;
   return {
     house: async () => (await (await call("/api/house")).json()) as HousePersonView,
-    history: async (conversation, before) =>
-      (await (await call(`${pathOf(conversation)}/history${before === undefined ? "" : `?before=${encodeURIComponent(before)}`}`)).json()) as HouseHistory | HouseDirectHistory | HouseOutingHistory,
+    history: async (conversation, before) => {
+      const path = `${pathOf(conversation)}/history`;
+      const query = new URLSearchParams({ events: "outfit" });
+      if (before !== undefined) query.set("before", before);
+      let response: Response;
+      try {
+        response = await call(`${path}?${query}`);
+      } catch (error) {
+        if (!(error instanceof Refused) || error.status !== 400) throw error;
+        query.delete("events");
+        response = await call(query.size ? `${path}?${query}` : path);
+      }
+      return (await response.json()) as HouseRoomHistoryWithOutfit | HouseDirectHistoryWithOutfit | HouseOutingHistoryWithOutfit;
+    },
     read: async (conversation, body) => {
       await call(`${pathOf(conversation)}/read`, { method: "POST", body });
     },

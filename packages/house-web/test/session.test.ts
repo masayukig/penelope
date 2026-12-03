@@ -260,7 +260,7 @@ describe("the line to the house", () => {
     late.give();
     await read;
 
-    assert.deepEqual(log()?.events.map((event) => "dm" in event && event.delivery_status), ["delivered", "expired"]);
+    assert.deepEqual(log()?.events.map((event) => event.kind === "speech" && "dm" in event && event.delivery_status), ["delivered", "expired"]);
   });
 
   // The tab's place is the house's, and the stream is how the house tells it: an answer on the way is older than that.
@@ -351,6 +351,17 @@ describe("the line to the house", () => {
     await leaving;
 
     assert.equal(session.getSnapshot().signedIn, false);
+  });
+
+  it("keeps the live conversation on a house that refuses the outfit stream query", async () => {
+    const house = new FakeHouse();
+    house.rejectOutfitEvents = "stream";
+    const session = start(house);
+    await settle();
+    house.ready();
+
+    house.happen(speech(LIVING, IVY, "Still here"));
+    assert.deepEqual(livingLog(session), ["Still here"]);
   });
 
   it("is not opened again when the house refuses it and the session is gone", async () => {

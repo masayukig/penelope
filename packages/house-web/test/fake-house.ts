@@ -33,7 +33,7 @@ export const LEE = { id: "lee", name: "Lee", kind: "person" } as const;
 export const IVY = { id: "ivy", name: "Ivy", kind: "agent" } as const;
 export const FERN = { id: "fern", name: "Fern", kind: "agent" } as const;
 
-export const awake = (actor: typeof IVY | typeof FERN): HousePersonOccupant => ({
+export const awake = (actor: typeof IVY | typeof FERN): Extract<HousePersonOccupant, { kind: "agent" }> => ({
   ...actor,
   connected: true,
   status: { mood: null, sleepiness: 10, sleep: { state: "awake" } },
@@ -79,6 +79,7 @@ export class FakeHouse {
   signedIn = true;
   /** What GET /api/stream answers. */
   streamStatus = 200;
+  rejectOutfitEvents?: "stream" | "history";
   /** The rooms' records, oldest first. */
   readonly records = new Map<string, HousePersonEvent[]>();
   readonly directRecords = new Map<string, HousePersonDirectEvent[]>();
@@ -113,7 +114,7 @@ export class FakeHouse {
   readonly open = (url: string): Source => {
     const source = new FakeSource(url);
     this.sources.push(source);
-    if (this.streamStatus !== 200) {
+    if (this.streamStatus !== 200 || (this.rejectOutfitEvents === "stream" && new URL(url, "http://house.example.com").searchParams.has("events"))) {
       // The browser gives up on an answer that is not 200.
       queueMicrotask(() => {
         source.readyState = 2;
@@ -227,6 +228,7 @@ export class FakeHouse {
       await stalled;
     }
     if (kind === "history") {
+      if (this.rejectOutfitEvents === "history" && url.searchParams.has("events")) return Response.json({ error: "unknown query" }, { status: 400 });
       const before = url.searchParams.get("before") ?? undefined;
       this.pagesAsked.push(before);
       if (before !== undefined && this.olderPagesFail) return Response.json({ error: "unavailable" }, { status: 503 });
