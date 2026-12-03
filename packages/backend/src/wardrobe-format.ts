@@ -1,27 +1,16 @@
-import { createHash } from "node:crypto";
-
-import { document, fields, name, prompt, type Outfits } from "@penelope/avatar/wardrobe-format";
-import type { Outfit, OutfitRef, PoseSketch } from "@penelope/contract";
+import { document, fields, name, prompt } from "@penelope/avatar/wardrobe-format";
+import type { Outfit, OutfitRef } from "@penelope/contract";
 import { isMap, stringify } from "yaml";
 
-export { AVATAR_YAML_MAX, draft, expression, fields, id, name, outfits, poses, prompt, sketch } from "@penelope/avatar/wardrobe-format";
+export { AVATAR_YAML_MAX, digest, draft, expression, fields, id, name, outfits, poseDigest, poses, prompt, sha, sketch, wearing } from "@penelope/avatar/wardrobe-format";
 
 export const APPEARANCE = "avatar/appearance.yaml";
 export const PARAMS = "avatar/sdctl-params.yaml";
 export const WARDROBE = "avatar/wardrobe.yaml";
 export const POSES = "avatar/poses.yaml";
 
-export function wearing(list: Outfits | undefined): Outfit | undefined {
-  return list?.items.find((item) => item.id === list.wearing);
-}
-
 export function outfitRef({ id, name }: Outfit): OutfitRef { return { id, name }; }
 export function yaml(value: unknown): Buffer { return Buffer.from(stringify(value, { lineWidth: 0 })); }
-export function sha(bytes: Buffer | string): string { return createHash("sha256").update(bytes).digest("hex"); }
-export function digest(...value: unknown[]): string { return sha(JSON.stringify(value)); }
-export function poseDigest(pose: PoseSketch): string {
-  return digest(pose.prompt, pose.moods ? [...pose.moods].sort() : null, pose.faceless ?? false, pose.full_only ?? false, pose.shape ?? "portrait");
-}
 
 export function legacyWardrobe(bytes: Buffer): { wardrobe: Buffer; appearance: Buffer } {
   const { doc, source } = document(bytes);
