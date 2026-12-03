@@ -324,9 +324,9 @@ export class Stock {
       const item = report?.items.find(({ target: candidate }) => target.slot === "pool"
         ? candidate.slot === "pool" && candidate.face === target.face
         : candidate.slot === "named" && candidate.pose_id === target.pose_id);
+      if (item?.state === "failed") return { state: "failed" };
       if (!item || report?.state !== "working") return { state: "idle" };
-      return item.state === "failed" ? { state: "failed" }
-        : { state: item.state, ...(item.eta_seconds === undefined ? {} : { eta_seconds: item.eta_seconds }) };
+      return { state: item.state, ...(item.eta_seconds === undefined ? {} : { eta_seconds: item.eta_seconds }) };
     };
     return {
       outfit, face, pictures: eligible.filter(({ slot }) => slot === "pool").map((row) => this.standing(row)),
