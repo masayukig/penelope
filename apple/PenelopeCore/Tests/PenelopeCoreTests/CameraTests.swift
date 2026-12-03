@@ -29,6 +29,17 @@ struct CameraTests {
         #expect(shots(in: retry) == [first])
     }
 
+    @Test(arguments: [HouseRequestResult.failed(status: 400, reason: "invalid pictures"),
+        .failed(status: 404, reason: "direct conversation not found")])
+    func aPermanentlyRejectedShotDoesNotBlockTheNextNotice(_ rejection: HouseRequestResult) throws {
+        let rejected = CameraShotNotice(id: "first", origin: house, owner: "me", pictures: [.init(agentId: "sky", pictureId: "one")])
+        let next = CameraShotNotice(id: "next", origin: house, owner: "me", pictures: [.init(agentId: "sky", pictureId: "two")])
+        let (sending, _) = step(try openCamera(), .camera(.restore([rejected, next])), at: 101)
+        let (_, effects) = step(sending, .camera(.shotReply(1, rejected.id, rejection)), at: 102)
+        #expect(effects.contains(.storeCameraShots([next])))
+        #expect(shots(in: effects) == [next.pictures])
+    }
+
     @Test func reusingTheOnlyPictureDoesNotConsumeItAgain() throws {
         var state = try readyCamera()
         state = step(state, .streamMessage(1, .camera(try material(generation: 2, onlyOne: true))), at: 102).0
@@ -64,6 +75,16 @@ struct CameraTests {
         #expect(AppProps.camera(saved, at: 103)?.status == "写真アプリに保存しました。下書きはいっぱいです。")
     }
 
+    @Test func aFailedDrawingDoesNotHideThatThePhotoWasSavedOnlyInTheDraft() throws {
+        let state = try readyCamera(material(drawing: "failed"))
+        let (shutter, effects) = step(state, .camera(.shutter), at: 102)
+        let shot = try #require(capture(in: effects))
+        let (saved, _) = step(shutter, .camera(.saved(shot.id, image: photo, photos: false)), at: 103)
+        let props = try #require(AppProps.camera(saved, at: 103))
+        #expect(props.status == "写真アプリに保存できず、下書きにだけ入れました。")
+        #expect(props.statusAction == nil)
+    }
+
     @Test func openingAgainFromTheConversationDoesNotRestoreTheResidents() throws {
         let selected = try readyCamera()
         let closed = step(selected, .camera(.close), at: 102).0
@@ -80,6 +101,19 @@ struct CameraTests {
         let layer = try #require(updated.camera.session?.layers(at: 103).first)
         #expect(layer.picture?.id == "three")
         #expect(layer.placement == placement)
+    }
+
+    @Test func aDisappearingNamedPoseFallsBackToTheCurrentAutomaticPicture() throws {
+        var state = try readyCamera(material(withNamedPose: true))
+        state = step(state, .camera(.pose("peace")), at: 102).0
+        state = step(state, .camera(.image(view, 1, "image-peace", image)), at: 102).0
+        let (_, before) = step(state, .camera(.shutter), at: 102)
+        try #require(capture(in: before)?.layers.map(\.picture.pictureId) == ["peace"])
+
+        state = step(state, .streamMessage(1, .camera(try material(generation: 2, first: "three"))), at: 103).0
+        state = step(state, .camera(.image(view, 1, "image-three", image)), at: 103).0
+        let (_, after) = step(state, .camera(.shutter), at: 104)
+        #expect(try #require(capture(in: after)).layers.map(\.picture.pictureId) == ["three"])
     }
 
     @Test func theViewReplyConfirmsTheClockWithoutReplacingNewerStreamMaterials() throws {
@@ -112,7 +146,13 @@ struct CameraTests {
         try HouseSnapshot.decode(Data(#"{"name":"家","you":{"id":"me","name":"わたし","kind":"person"},"rooms":[{"id":"living","name":"居間","description":"","occupants":[{"id":"me","name":"わたし","kind":"person"},{"id":"sky","name":"そら","kind":"agent","status":{"sleep":{"state":"awake"}}}]}],"away":[],"direct":[],"unread":{"rooms":{},"dms":{},"badge":0}}"#.utf8))
     }
 
-    private func material(generation: Int = 1, first: String = "one", onlyOne: Bool = false) throws -> HouseCamera {
+    private func material(generation: Int = 1, first: String = "one", onlyOne: Bool = false, withNamedPose: Bool = false,
+        drawing: String = "idle") throws -> HouseCamera {
+        let named = withNamedPose ? """
+            {"pose":{"id":"peace","name":"ピース"},"full_only":true,"drawing":{"state":"idle"},
+             "picture":{"id":"peace","used":false,"full_only":true,"pose":{"id":"peace","name":"ピース"},
+                        "images":{"full":{"id":"image-peace","width":200,"height":400}}}}
+            """ : ""
         let second = onlyOne ? "" : #",{"id":"two","used":false,"full_only":true,"pose":{"id":"wave","name":"手を振る"},"images":{"full":{"id":"image-two","width":200,"height":400}}}"#
         return try HouseCamera.decode(Data("""
             {"conversation":{"kind":"room","room_id":"living"},"view_id":"\(view.uuidString.lowercased())",
@@ -120,7 +160,7 @@ struct CameraTests {
              "residents":[{"id":"sky","name":"そら","status_valid_until":"2030-01-01T00:00:15Z","stand":{
                "outfit":{"id":"\(first)","name":"ニット","changed_at":"2030-01-01T00:00:00Z"},"face":"neutral",
                "pictures":[{"id":"\(first)","used":false,"full_only":true,"pose":{"id":"wave","name":"手を振る"},"images":{"full":{"id":"image-\(first)","width":200,"height":400}}}\(second)],
-               "named_poses":[],"drawing":{"state":"idle"}}}]}
+               "named_poses":[\(named)],"drawing":{"state":"\(drawing)"}}}]}
             """.utf8))
     }
 
@@ -132,9 +172,9 @@ struct CameraTests {
         return step(state, .camera(.hardware(view, .ready)), at: 100).0
     }
 
-    private func readyCamera() throws -> AppState {
+    private func readyCamera(_ materials: HouseCamera? = nil) throws -> AppState {
         var state = try openCamera()
-        state = step(state, .camera(.viewReply(1, "connection", view, sentAt: 100, .materials(try material()))), at: 101).0
+        state = step(state, .camera(.viewReply(1, "connection", view, sentAt: 100, .materials(try materials ?? material()))), at: 101).0
         state = step(state, .camera(.select("sky")), at: 101).0
         return step(state, .camera(.image(view, 1, "image-one", image)), at: 101).0
     }

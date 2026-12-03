@@ -150,6 +150,8 @@ final class RootComponent: Component {
             viewRefresh?.cancel()
             viewUpdate?.cancel()
             viewUpdate = nil
+            cameraViewUpdate?.cancel()
+            cameraViewUpdate = nil
             connection?.cancel()
             connection = Task {
                 if delay > 0 {
@@ -171,6 +173,8 @@ final class RootComponent: Component {
             }
         case .closeConnection:
             viewRefresh?.cancel()
+            cameraViewUpdate?.cancel()
+            cameraViewUpdate = nil
             connection?.cancel()
             connection = nil
             viewUpdate = nil
@@ -201,7 +205,11 @@ final class RootComponent: Component {
         case .updateCameraView(let origin, let generation, let key, let view):
             let previous = cameraViewUpdate
             cameraViewUpdate = Task {
-                await previous?.value
+                await withTaskCancellationHandler {
+                    await previous?.value
+                } onCancel: {
+                    previous?.cancel()
+                }
                 guard !Task.isCancelled else { return }
                 let sentAt = cameraTime
                 let result = await world.request(.cameraView(view, connection: key), at: origin)

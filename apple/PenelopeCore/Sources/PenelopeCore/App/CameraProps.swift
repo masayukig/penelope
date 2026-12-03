@@ -127,12 +127,10 @@ extension AppProps {
             layer.resident.stand?.namedPoses.first { $0.pose.id == layer.figure.waiting }
         }
         let currentDrawing = waitingPose?.drawing ?? focusedPose?.drawing ?? focused?.resident.stand?.drawing
-        let statusAction: ActionProps?
+        var statusAction: ActionProps?
         if session.retryDiscard != nil, state.connection != nil {
             statusAction = .init(label: "破棄を再送", event: .camera(.discardAgain))
-        } else if let focused, currentDrawing?.state == .failed {
-            statusAction = .init(label: "もう一度", event: .camera(.retryDrawing(focused.resident.id)))
-        } else { statusAction = nil }
+        }
 
         let status: String
         switch session.hardware {
@@ -141,10 +139,13 @@ extension AppProps {
         case .unavailable: status = "この端末ではカメラを使えません。"
         default:
             if taking { status = "写真を保存しています…" }
-            else if currentDrawing?.state == .failed, let issue = drawing(currentDrawing), let name = focused?.resident.name {
-                status = "\(name) · \(issue)"
-            } else if let note = session.note { status = note }
-            else if session.legacy { status = "この家では背景だけを撮れます。" }
+            else if let note = session.note { status = note }
+            else if let focused, currentDrawing?.state == .failed, let issue = drawing(currentDrawing) {
+                status = "\(focused.resident.name) · \(issue)"
+                if statusAction == nil {
+                    statusAction = .init(label: "もう一度", event: .camera(.retryDrawing(focused.resident.id)))
+                }
+            } else if session.legacy { status = "この家では背景だけを撮れます。" }
             else if !session.fresh(at: now) {
                 status = state.connection == nil ? "家に接続できません。背景だけを撮れます。" : "住人を確認しています。背景だけを撮れます。"
             } else if let layer = focused {

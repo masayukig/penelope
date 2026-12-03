@@ -237,6 +237,10 @@ struct CameraSession: Equatable, Sendable {
         for index in figures.indices {
             guard let resident = residents.first(where: { $0.id == figures[index].id }) else { continue }
             let named = resident.stand?.namedPoses ?? []
+            if let pose = figures[index].pose, !named.contains(where: { $0.pose.id == pose }) {
+                figures[index].pose = nil
+                figures[index].preferredPicture = nil
+            }
             if let wait = figures[index].waiting {
                 if let pose = named.first(where: { $0.pose.id == wait }) {
                     if let picture = pose.picture, !wasUsed(picture, by: resident.id), !discarded.contains(picture.id) {

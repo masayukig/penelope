@@ -41,11 +41,16 @@ struct CameraMediator {
         case .camera(.shotReply(let generation, let id, let result)):
             guard generation == state.generation, let sending = state.camera.sending, sending.id == id else { break }
             state.camera.sending = nil
-            if result == .done {
+            let retry = switch result {
+            case .failed(404, "not found"): true
+            case .done, .failed(400, _), .failed(404, _): false
+            default: true
+            }
+            if retry {
+                state.camera.nextShotAt = now + 5
+            } else {
                 state.camera.notices.removeAll { $0.id == id }
                 effects.append(.storeCameraShots(state.camera.notices))
-            } else {
-                state.camera.nextShotAt = now + 5
             }
         case .camera(.tick): break
         case .camera(.shutter): shutter()
