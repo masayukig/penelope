@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { renderDrawing } from "../src/drawer-render.ts";
+import { makeRenderer, renderDrawing } from "../src/drawer-render.ts";
 
 // Run against the HTTP wire, but never a real sd-webui or a GPU.
 test("txt2img and img2img preserve the committed rendering settings and restore overrides in each request", async (t) => {
@@ -46,4 +49,20 @@ override_settings_restore_afterwards: false
     assert.equal(body.prompt, "example body, example coat, running away, full body, solo, simple background, grey background");
   }
   assert.deepEqual(requests.map(({ body }) => [body.width, body.height]), [[1024, 1024], [1536, 1536]]);
+});
+
+test("drawer startup leaves files outside HOME alone even if its cache was redirected there", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "drawer-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const memory = join(root, "memory");
+  const scratch = join(memory, "penelope", "drawer", "scratch");
+  await mkdir(home);
+  await mkdir(scratch, { recursive: true });
+  const note = join(scratch, "note.md");
+  await writeFile(note, "Keep this note.");
+  await symlink(memory, join(home, ".cache"));
+
+  await assert.rejects(makeRenderer(home, { url: "https://draw.example.com" }));
+  assert.equal(await readFile(note, "utf8"), "Keep this note.");
 });

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -91,9 +91,15 @@ export async function renderDrawing(input: DrawInput, webui: WebUI, cut: Cutout,
 const rejected = new Set(["missing-foreground", "missing-background", "head-edge", "side-edge", "multiple-figures", "frame-size"]);
 
 export async function makeRenderer(home: string, webui: WebUI) {
-  const cache = join(home, ".cache", "penelope", "drawer");
+  let cache = home;
+  for (const component of [".cache", "penelope", "drawer"]) {
+    cache = join(cache, component);
+    await mkdir(cache, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(cache)).isDirectory()) throw new Error("drawer cache is not a directory");
+  }
   const scratch = join(cache, "scratch");
-  await mkdir(cache, { recursive: true, mode: 0o700 });
   await rm(scratch, { recursive: true, force: true });
   await mkdir(scratch, { mode: 0o700 });
   const python = (args: string[], signal: AbortSignal) => exec(PYTHON, ["-IB", CUTOUT, MODEL, ...args], {

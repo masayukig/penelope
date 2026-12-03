@@ -73,8 +73,13 @@ async function main(env: Env): Promise<void> {
   for (const event of ["SIGTERM", "SIGINT", "disconnect"] as const) process.once(event, stop);
   if (!process.connected && process.send) return;
   const { backend, home, memoryDir } = readConfig(env);
-  const draw = await makeRenderer(home, endpoints.webui);
-  const drawer = new Drawer({ backend, house: endpoints.house, memory: memoryDir, counts: counts(env) }, { draw });
+  let render: Awaited<ReturnType<typeof makeRenderer>> | undefined;
+  const drawer = new Drawer({ backend, house: endpoints.house, memory: memoryDir, counts: counts(env) }, {
+    draw: async (input, signal) => {
+      render ??= await makeRenderer(home, endpoints.webui);
+      return render(input, signal);
+    },
+  });
   await drawer.run(cancel.signal);
 }
 
