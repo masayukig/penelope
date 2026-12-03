@@ -2,7 +2,7 @@ import type { Delivery } from "./events.ts";
 import type { REPLY_IMAGE_TYPES } from "./images.ts";
 import type { ReplyImageUpload } from "./sandbox.ts";
 import type { AgentActivity, SleepStatus } from "./status.ts";
-import type { Framed, OutfitRef, PoseMoods } from "./wardrobe.ts";
+import type { Framed, OutfitChange, OutfitRef, PoseMoods, StandingSource } from "./wardrobe.ts";
 
 export type HouseActor = { id: string; name: string; kind: "agent" | "person" };
 export type HouseRoom = { id: string; name: string; description: string; capacity: number | null };
@@ -208,6 +208,10 @@ export type HouseApnsSpeechPayload = {
   e: HouseApnsEnvelope;
 };
 
+export type HouseRoomHistoryWithOutfit = Omit<HouseHistory, "events"> & { events: (HousePersonEvent | Extract<HouseOutfitEvent, { room: unknown }>)[] };
+export type HouseDirectHistoryWithOutfit = Omit<HouseDirectHistory, "events"> & { events: (HousePersonDirectEvent | Extract<HouseOutfitEvent, { dm: unknown }>)[] };
+export type HouseOutingHistoryWithOutfit = Omit<HouseOutingHistory, "events"> & { events: (HousePersonOutingEvent | Extract<HouseOutfitEvent, { outing: unknown }>)[] };
+
 export type HouseStreamReady = { connection: string; house: HousePersonView };
 export type HouseStreamEvents = {
   ready: HouseStreamReady;
@@ -218,21 +222,32 @@ export type HouseStreamEvents = {
   camera: HouseCamera;
 };
 
+export type HouseStreamEventsWithOutfit = Omit<HouseStreamEvents, "room" | "dm" | "outing"> & {
+  room: HouseRoomHistoryWithOutfit["events"][number];
+  dm: HouseDirectHistoryWithOutfit["events"][number];
+  outing: HouseOutingHistoryWithOutfit["events"][number];
+};
+
 export const HOUSE_OWNER_WAKE_HEADER = "x-house-owner-wake";
 export type HouseWakeRequest = { wake_at: string };
 export type HouseWakeAccepted = { expires_at: string };
 export type HouseWakeDelivery = HouseWakeRequest & HouseWakeAccepted & { id: string };
 
-export type HouseSyncStatus = HouseAgentStatus & { outfit?: OutfitRef | null };
-export type HouseSync = { status: HouseSyncStatus; ack?: string[]; protocol?: 2 | 3 };
+export type HouseSyncStatus = HouseAgentStatus & { outfit?: OutfitRef | null; avatar_revision?: string | null };
+export const HOUSE_AVATAR_PHOTO_HEADER = "x-house-avatar-photo";
+export type HouseOutfitChange = OutfitChange & { context?: string };
+export type HouseSync = { status: HouseSyncStatus; ack?: string[] } & (
+  | { protocol?: 2; outfit_changes?: never }
+  | { protocol: 3; outfit_changes?: HouseOutfitChange[] }
+);
 export type HouseSyncResult = { house: HouseView; pending: HouseDelivery[] };
 export type HouseConversationSyncResult = {
   house: HouseView;
   pending: HouseConversationDelivery[];
   location_pending?: HouseLocationDelivery[];
 } & (
-  | { protocol: 2; outing_pending?: never; wake_pending?: never }
-  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery }
+  | { protocol: 2; outing_pending?: never; wake_pending?: never; outfit_context?: never }
+  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery; outfit_context?: string }
 );
 
 // Standing pictures (ADR-0095, docs/house.md "立ち絵の在庫" and "カメラ").
@@ -247,9 +262,15 @@ export type HousePoseRef = { id: string; name: string };
 /** `pool` pictures come up at random; a `named` one is kept for its pose, to be called for. */
 export type HouseStockSlot = "pool" | "named";
 /** What a standing picture was drawn of. `face` is null for a faceless pose. */
-export type HouseStockLabel = { outfit_id: string; face: HouseExpression | null; pose: HousePoseRef; slot: HouseStockSlot };
+export type HouseStockLabel = {
+  outfit_id: string;
+  face: HouseExpression | null;
+  pose: HousePoseRef;
+  slot: HouseStockSlot;
+  source: StandingSource;
+};
 
-/** `PUT /v1/agent/stock/pictures/<id>`: the images are transparent PNGs in base64. `replaces` is a used picture to delete with it. */
+/** `PUT /v1/agent/stock/pictures/<id>`: images are transparent WebP in base64. `replaces` retires a used picture in the same slot. */
 export type HouseStockUpload = HouseStockLabel & Framed<string> & { replaces?: string };
 export type HouseStockPicture = HouseStockLabel & { id: string; full_only: boolean; used: boolean; created_at: string; size: number };
 
@@ -276,8 +297,14 @@ export type HouseStockProgress = {
  * SHA-256, and the poses the camera lists to call for.
  */
 export type HouseWardrobeView = {
+  avatar_revision: string;
   outfit: { id: string; sample?: string } | null;
   named_poses: (HousePoseRef & { full_only: boolean; sample?: string } & PoseMoods)[];
+  source: {
+    figure: string;
+    outfits: Record<string, string>;
+    poses: Record<string, { digest: string; named: boolean; full_only: boolean } & PoseMoods>;
+  };
 };
 export type HouseWardrobeViewResult = { missing_samples: string[] };
 /** `PUT /v1/agent/wardrobe/samples/<sha256>`: a WebP in base64. */
@@ -290,7 +317,7 @@ export type HouseDrawing =
   | { state: "idle" }
   | { state: "queued" | "drawing"; eta_seconds?: number }
   | { state: "failed" }
-  | { state: "unavailable" };
+  | { state: "unavailable" | "stock-full" };
 
 export type HouseNamedPose = {
   pose: HousePoseRef;
@@ -311,11 +338,20 @@ export type HouseCameraStand = {
 /** `stand` is null for a resident with no wardrobe at the house. */
 export type HouseCameraResident = HouseActor & { kind: "agent"; stand: HouseCameraStand | null };
 export type HouseCameraConversation = HouseConversationRef | HouseOutingConversationRef;
-export type HouseCamera = { conversation: HouseCameraConversation; residents: HouseCameraResident[] };
+export type HouseCamera = {
+  conversation: HouseCameraConversation;
+  view_id: string;
+  generation: number;
+  checked_at: string;
+  valid_until: string;
+  residents: HouseCameraResident[];
+};
 
 export type HouseCameraPictureRef = { agent_id: string; picture_id: string };
 export type HouseCameraPoseRef = { agent_id: string; pose_id: string };
 /** `PUT /api/camera/view`: the conversation the camera is open on, or null when it closes. */
-export type HouseCameraViewRequest = { conversation: HouseCameraConversation | null; waiting?: HouseCameraPoseRef[] };
+export type HouseCameraViewRequest =
+  | { conversation: null; view_id?: never; waiting?: never }
+  | { conversation: HouseCameraConversation; view_id: string; waiting?: HouseCameraPoseRef[] };
 /** `POST /api/camera/shots`: the pictures in a photo that was saved. */
 export type HouseCameraShot = { pictures: HouseCameraPictureRef[] };

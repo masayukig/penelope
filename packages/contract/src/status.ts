@@ -18,6 +18,7 @@ export type AgentStatus = {
   mood_face?: HouseExpression | null;
   /** The outfit worn now (ADR-0092). Null without a wardrobe. */
   outfit?: OutfitRef | null;
+  avatar_revision?: string | null;
   sleep: SleepStatus;
   sleepiness: number;
   awake_seconds: number;

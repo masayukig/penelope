@@ -340,8 +340,8 @@ export type PoseCreateRequest = PoseDraft & { id?: string; trial?: string };
  * `GET /api/poses/trials/<id>`. A drawn trial's images are at
  * `GET /api/poses/trials/<id>/<framing>`.
  */
-export type PoseTrial = { id: string } & (
+export type PoseTrial = { id: string; outfit: OutfitRef } & (
   | { state: "queued" | "drawing" }
   | { state: "done"; seconds: number; face: HouseExpression | null; full_only: boolean }
-  | { state: "failed" | "unavailable" }
+  | { state: "failed" | "unavailable" | "stale" }
 );

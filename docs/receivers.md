@@ -163,7 +163,10 @@ receivers の本体（以下、本体）とプラグインの境目。実装は�
 
 - `source` の既定は `house`。有効化の `source` を backend の `PENELOPE_INLINE_SOURCES` に含める。
 - 同じ家で同じ住人になる有効化は 1 つだけにする。receivers から家へは Sentinel を経由せず、HTTPS で接続する。redirect は追わない。
-- 各 `sync` の前に `readStatus()` で今の値を読む。毎回 `protocol: 3` と `X-House-Owner-Wake: 1` を送る。起床用の取り込み口を持つ、receivers と同じ版の backend を前提にする。家へ転送するのは `mood`・`sleepiness`・あれば `activity` と、`sleep` の `state` および起きていない場合の `wake_at`、それに気分の顔 `mood_face` といまの服 `outfit`（どちらも backend が返したときだけ。`null` はそのまま送る）。この 2 つを受け付ける版の家を前提にし、`protocol` は 3 のままにする（[ADR-0097](adr/0097-serve-the-camera-from-the-house.md) の Decision 項 6）。読めなければ古い値を送り直さない。
+- 各 `sync` の前に `readStatus()` で今の値を読む。毎回 `protocol: 3` と `X-House-Owner-Wake: 1` を送る。起床用の取り込み口を持つ、receivers と同じ版の backend を前提にする。家へ転送するのは `mood`・`sleepiness`・あれば `activity` と、`sleep` の `state` および起きていない場合の `wake_at`、読めなければ古い値を送り直さない。
+- 家が `X-House-Avatar-Photo: 1` を返したら、backend の気分の顔 `mood_face`・いまの服 `outfit`・`avatar_revision`（ある欄だけ。`null` はそのまま）と着替えの変更を追加できる。接続先が変わったとき・未確認のとき・対応が消えたときはこれらを送らない。追加欄が拒否されたときの通常同期への復帰は [家の仕様](house.md#版が混在するとき)に従う。
+- 着替えは backend の[変更一覧](sandbox-api.md#着替えの変更一覧)から読む。最初に、対応する家から `outfit_context` を受けてから、現在のカーソルを読む。以後、そのカーソルより後の変更に、カーソルの読み取りより前に受け取っていた証明だけを添える。こうすると変更の確定は家による証明の発行より後である。次の上限カーソルを読む前に得た証明を、次の区間に使う。証明のない区間や再起動後に証明できない変更を、現在の会話に帰属させない。
+- 1 区間で 50 件を超えたら、同じ証明でページを送り切ってから次の区間に進む。家の正常応答までは同じ変更 ID と証明で再送する。通常同期への縮退や再起動で証明が失われても、status のいまの服は次の同期で届ける。
 - `wake_pending` があれば、発言や画像より先に扱う。期限内で、同期で送った `asleep` の起床予定と一致するときだけ `wakeByOwner` に渡す。家が返した時点では期限内でも、応答が遅れたときに古い要求を渡さないよう、receivers でも期限を確かめる。この判定には家と receivers の時計が同期している必要がある。
 - `woke` または `refused` のとき、次の `sync` の `ack` に ID を入れる。`refused` と `retry` は、同じ要求で結果が変わったときだけログに残す。受領確認は起床の成功を表さない。起床後の状態は次の `readStatus()` で読み、普段どおり同期する。起床要求を出来事の封筒や heartbeat の様子には入れない。
 - 成功した応答の `house` を `setHeartbeatNote()` で預ける。UTF-8 の JSON が 4 KiB を超えるときは、気分を省略記号込みで 32 コードポイントまでに切り詰める。それでも超えるときは部屋の説明を省く。まだ収まらないか backend が受けないときは、様子を取り下げ、出来事の配送は続ける。預けられない理由と復旧は状態が変わったときだけ記録する。

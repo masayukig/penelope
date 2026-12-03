@@ -24,6 +24,15 @@ export type OutfitRef = Pick<Outfit, "id" | "name">;
 /** `/memory/avatar/wardrobe.yaml`. `wearing` is an ID in `outfits`, or null in an empty wardrobe. */
 export type WardrobeFile = { wearing: string | null; outfits: Outfit[] };
 
+export type OutfitChange = { id: string; occurred_at: string; outfit: OutfitRef };
+
+export type StandingSource = {
+  figure: string;
+  outfit: string;
+  pose: string;
+  face: HouseExpression | null;
+};
+
 export type PoseShape = "portrait" | "square";
 export type PoseAuthor = "self" | "owner";
 

@@ -232,19 +232,19 @@
 | `GET /api/poses/<id>/sample` | なし | `200`、WebP のバイト列。見本が無ければ `404` |
 | `POST /api/poses/trials` | `PoseSketch` | `202`、`PoseTrial`（`state` は `queued`） |
 | `GET /api/poses/trials/<id>` | なし | `200`、`PoseTrial` |
-| `GET /api/poses/trials/<id>/<構図>` | なし | `200`、透過の PNG のバイト列 |
+| `GET /api/poses/trials/<id>/<構図>` | なし | `200`、透過の WebP のバイト列 |
 
 - `PosesResponse` は `{outfit, poses}`。`outfit` はいまの服の `{id, name}` か `null` で、試し描きがどの服で描かれるかを示す。`poses` はファイルの並びのままで、1 件はファイルの項目に `sample`（見本が在るか）を足したものである。エージェントが足した案（`by: "self"`）もオーナーが足した案（`by: "owner"`）も載せる。
-- `PoseCreateRequest` は `{name, prompt, id?, moods?, faceless?, full_only?, named?, shape?, trial?}`。足したポーズの `by` は `owner` である。`trial` に描けた試し描きの ID を渡すと、その試し描きの見本をポーズの見本にして、同じコミットで置く。`trial` が無い、または消えていれば、見本は描き手が後で描く。
+- `PoseCreateRequest` は `{name, prompt, id?, moods?, faceless?, full_only?, named?, shape?, trial?}`。足したポーズの `by` は `owner` である。`trial` に描けた試し描きの ID を渡すと、その試し描きの見本をポーズの見本にして、同じコミットで置く。依頼時と確定時で姿・服の入力が一致し、ポーズの描画に使う欄が依頼時と等しい場合だけ見本にする。不一致・消えた・未完了の `trial` は `409`（`stale-trial`）。`trial` を送らなければ見本は描き手が後で描く。
 - `DELETE` は、エージェントが足した案も消せる。
-- 断る場合の `error` は sandbox 向けの口と同じである（`invalid-request` `400`、`exists`・`full`・`no-figure`・`wardrobe-unreadable` `409`）。加えて、配置にオーナーのメールが設定されていなければ `403`（`editing_disabled`）。JSON 以外の Content-Type は `415`。
+- 断る場合の `error` は sandbox 向けの口と同じである（`invalid-request` `400`、`exists`・`full`・`no-figure`・`wardrobe-unreadable`・`wardrobe-dirty` `409`）。加えて、配置にオーナーのメールが設定されていなければ `403`（`editing_disabled`）。JSON 以外の Content-Type は `415`。
 - 成功してもエージェントを起動せず、次のターンや会話にも添えない。
 
 ### 試し描き
 
-- `POST /api/poses/trials` は、`PoseSketch`（`{prompt, moods?, faceless?, full_only?, shape?}`）の 1 枚を、いまの服で描くよう描き手に頼む。顔は `moods` の先頭、`moods` が無ければ今の気分の顔、`faceless` なら付けない。いまの服が無ければ `409`（`no-outfit`）、描き手がいなければ `503`（`drawer-unavailable`）。
+- `POST /api/poses/trials` は、`PoseSketch`（`{prompt, moods?, faceless?, full_only?, shape?}`）の 1 枚を、いまの服で描くよう描き手に頼む。顔は `moods` の先頭、`moods` が無ければ依頼時の気分の顔、`faceless` なら付けない。依頼時の服・姿・ポーズの案を固定し、途中で現在の服が替わっても別の服に差し替えない。いまの服が無ければ `409`（`no-outfit`）、描き手がいなければ `503`（`drawer-unavailable`）。
 - 同時に持つ試し描きは 1 件である。新しい頼みは、済んでいない前の頼みを取り消す。
-- `PoseTrial` は `{id, state}` で、`state` は `queued`（順番待ち）、`drawing`（描いています）、`done`、`failed`（描けませんでした）、`unavailable`（いまは描けません）。`done` には `seconds`（かかった秒）、`face`（描いた顔か `null`）、`full_only` が付く。画面は、済むまで 2 秒ごとに `GET` で読み直す。
+- `PoseTrial` は `{id, outfit, state}`（`outfit` は依頼時の服）で、`state` は `queued`（順番待ち）、`drawing`（描いています）、`done`、`failed`（描けませんでした）、`unavailable`（いまは描けません）、`stale`（元の入力が変わり、同じ絵を描けなくなった）。`done` には `seconds`（かかった秒）、`face`（描いた顔か `null`）、`full_only` が付く。画面は、済むまで 2 秒ごとに `GET` で読み直す。
 - `<構図>` は `full`・`knee`・`bust`。`full_only` の試し描きには `full` だけがある。画像は `Cache-Control: no-store` で返す。
 - 試し描きは、描けてから 30 分で消える。取り消された、消えた、または知らない ID は `404`。
 - 試し描きの絵は立ち絵の在庫に入らず、カメラに出ない。
@@ -254,7 +254,7 @@
 - PC・スマートフォンとも「場所」の「設定」に「ポーズ」の欄を置く。一覧は、見本、名前、合う気分の顔、「指名できる」「全身だけ」「気分を問わない」の印、足した人を出す。
 - 足す欄は、名前、タグ、合う気分（顔つきの札で複数選べる）、「気分を問わない（顔が見えないポーズ。表情を付けずに描く）」、「全身だけ」、「指名できる」、画像の形（縦長・正方形）を持つ。「気分を問わない」を選ぶと、合う気分は選べない。
 - 「試し描き」は、結果を市松模様の上に出し、全身・膝から上・バストアップを切り替えられる。かかった秒数、「もう一度描く」、「試し描きの絵はカメラには出ません」を添える。
-- 消す前に確かめる。
+- PC では一覧と足す欄を左右に並べる。スマートフォンでも気分を複数選べるようにし、試し描きを大きく出す。どちらも「指名できる」「全身だけ」の意味を 1 行で添え、消す前に確かめる。
 
 ## これから足すもの
 

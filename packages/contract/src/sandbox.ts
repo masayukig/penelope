@@ -4,7 +4,7 @@
 import type { AnswerVia, Delivery, PresenceNotes, Source } from "./events.ts";
 import type { HouseExpression } from "./house.ts";
 import type { AgentStatus, ContextUsage } from "./status.ts";
-import type { Framed, Outfit, Pose, PoseDraft, PoseSketch, Sampled } from "./wardrobe.ts";
+import type { Framed, Outfit, OutfitChange, OutfitRef, Pose, PoseDraft, PoseSketch, Sampled, StandingSource } from "./wardrobe.ts";
 
 /** Which agent is calling. The main agent is `main`; a sub-agent's is the name its parent gives it. */
 export type AgentId = "main" | (string & {});
@@ -268,6 +268,7 @@ export type A2AReplyResponse = { task_id: string; state: A2ATaskState };
 
 /** `GET /v1/wardrobe?agent=main`. */
 export type WardrobeResponse = { wearing: string | null; outfits: Sampled<Outfit>[]; poses: Sampled<Pose>[] };
+export type OutfitChangesPage = { through: string; changes: OutfitChange[]; next?: string };
 /** `POST /v1/wardrobe/outfits`. Without `id` the backend gives one. `wear` puts it on at once. */
 export type OutfitAddRequest = FromAgent & Omit<Outfit, "id"> & { id?: string; wear?: boolean };
 /** `PUT /v1/wardrobe/wearing`. */
@@ -280,20 +281,26 @@ export type WardrobeSampleRequest = FromAgent & { data: string };
 // The drawer of standing pictures (ADR-0096, docs/sandbox-api.md "描き手").
 
 /** A trial the owner asked for on the personal page, for the drawer to draw. */
-export type PoseTrialOrder = { id: string; sketch: PoseSketch };
+export type PoseTrialOrder = {
+  id: string;
+  sketch: PoseSketch;
+  outfit: OutfitRef;
+  source: StandingSource;
+};
+export const POSE_TRIAL_REPORT_MAX_BYTES = 34 * 1024 * 1024;
 /**
  * `GET /v1/drawer/work?agent=main&after=&wait=`: what the drawer waits on at
  * the backend. `rev` grows when the mood's face, the wardrobe, the poses or the
  * trials change.
  */
-export type DrawerWork = { rev: number; mood_face: HouseExpression | null; trials: PoseTrialOrder[] };
+export type DrawerWork = { rev: number; avatar_revision: string | null; mood_face: HouseExpression | null; trials: PoseTrialOrder[] };
 /**
  * `PUT /v1/drawer/trials/<id>`: the images of a drawn trial are transparent
- * PNGs in base64, and `sample` is the WebP the pose gets as its sample when
+ * WebP in base64, and `sample` is the WebP the pose gets as its sample when
  * the owner adds it.
  */
 export type PoseTrialReport = FromAgent & (
   | { state: "drawing" }
-  | ({ state: "done"; seconds: number; face: HouseExpression | null; sample: string } & Framed<string>)
-  | { state: "failed" | "unavailable" }
+  | ({ state: "done"; seconds: number; source: StandingSource; sample: string } & Framed<string>)
+  | { state: "failed" | "unavailable" | "stale" }
 );

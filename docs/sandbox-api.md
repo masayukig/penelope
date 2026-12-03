@@ -344,18 +344,24 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 | `409` | `full` | 服、ポーズ、指名できるポーズの上限に達している |
 | `409` | `no-figure` | `/memory/avatar/appearance.yaml` が無い（決まった姿を持たない） |
 | `409` | `wardrobe-unreadable` | `wardrobe.yaml` か `poses.yaml` が読めない形になっている |
+| `409` | `wardrobe-dirty` | 書き込み対象の一覧か見本に、確定していない手編集がある |
 | `500` | — | 書けない、またはコミットに失敗した |
+
+## 着替えの変更一覧
+
+`GET /v1/wardrobe/changes?agent=main` は `200` と `OutfitChangesPage`（`{through, changes, next?}`）。`after` を省くと今の確定済みカーソルだけを `through` に返す（`changes: []`）。`after` を指定すると、その位置の後から `through` までの着替え（`OutfitChange`、古い順、最大 50 件）を返す。続きがあれば `next` を次の `after` に、元の `through` を同名のクエリに渡す。カーソルは不透明であり、前後関係をたどれない場合は `409`（`outfit-cursor-lost`）、不正な引数は `400`。確定済みの変更は、24 時間の範囲で同じ ID と時刻で読める。形は `{id, occurred_at, outfit: {id, name}}`。認証はほかの sandbox 向けの口と同じである。
 
 ## 描き手
 
 [描き手](wardrobe.md#描き手)（[ADR-0096](adr/0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)）が backend の側の変化を待ち、試し描きを返す口である。在庫は[家の口](house.md#立ち絵の在庫)で扱い、backend は在庫を持たない。
 
-- `GET /v1/drawer/work?agent=main&after=<rev>&wait=<秒>` は `200` と `DrawerWork`（`{rev, mood_face, trials}`）を返す。`rev` は、気分の顔、たんす、ポーズの案、見本、試し描きの頼みが変わるたびに増える整数で、backend のメモリに持つ。`after` が今の `rev` と同じなら、変わるまで `wait` 秒（上限 60）待ち、変わらなければ今の値を返す。`after` を省くか、今の `rev` と違えば、すぐ返す。backend が再起動して `rev` が小さくなっても、描き手はすぐに今の値を受け取る。
-- `mood_face` は保存済みの気分の顔で、無ければ `null`。描き手は `null` を `neutral` として描く。
-- `trials` は、済んでいない試し描きの頼み（`{id, sketch}`）である。`sketch` は `PoseSketch`（`prompt`、`moods` か `faceless`、`full_only`、`shape`）。今は多くても 1 件である。
-- `PUT /v1/drawer/trials/<id>` の body は `PoseTrialReport`。`{agent, state: "drawing"}` は描き始めたこと、`{agent, state: "failed"}` は描き直しの上限まで通らなかったこと、`{agent, state: "unavailable"}` は sd-webui に届かないことを知らせる。
-- 描けたら `{agent, state: "done", seconds, face, sample, full_only, images}` を送る。`seconds` は頼みを受けてから描けるまでの秒、`face` は描いた顔（顔が見えないポーズは `null`）、`sample` は見本にする Base64 の WebP、`images` は Base64 の透過の PNG で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` である。1 枚 8 MiB 以下。
-- 成功は `204`。取り消された頼みと知らない `<id>` は `404` で、描き手は結果を捨てる。形が違えば `400`。
+- `GET /v1/drawer/work?agent=main&after=<rev>&wait=<秒>` は `200` と `DrawerWork`（`{rev, avatar_revision, mood_face, trials}`）を返す。`rev` は、気分の顔、たんす、ポーズの案、見本、試し描きの頼みが変わるたびに増える整数で、backend のメモリに持つ。`after` が今の `rev` と同じなら、変わるまで `wait` 秒（上限 60）待ち、変わらなければ今の値を返す。`after` を省くか、今の `rev` と違えば、すぐ返す。backend が再起動して `rev` が小さくなっても、描き手はすぐに今の値を受け取る。
+- `avatar_revision` は status と同じ、確定済みの `avatar/` ツリー ID。`mood_face` は保存済みの気分の顔で、無ければ `null`。描き手は `null` を `neutral` として描く。
+- `trials` は、済んでいない試し描きの頼み（`{id, sketch, outfit, source}`）である。`sketch` は `PoseSketch`（`prompt`、`moods` か `faceless`、`full_only`、`shape`）。`outfit` と `source` は依頼時の入力を示す。今は多くても 1 件である。
+- `PUT /v1/drawer/trials/<id>` の body は `PoseTrialReport`。`{agent, state: "drawing"}` は描き始めたこと、`{agent, state: "failed"}` は描き直しの上限まで通らなかったこと、`{agent, state: "unavailable"}` は描画先か切り抜きが利用不能、`{agent, state: "stale"}` は依頼時の入力が揃わないことを知らせる。
+- 描けたら `{agent, state: "done", seconds, source, sample, full_only, images}` を送る。`seconds` は頼みを受けてから描けるまでの秒、`source` は実際に使った描画入力、`sample` は見本にする Base64 の WebP（512 KiB 以下）。`images` は Base64 の透過 WebP（1 枚 8 MiB 以下、各辺 2,048 px 以下）で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` である。
+- この報告口だけ JSON の本文上限を 34 MiB とする。3 枚で最大 24 MiB、見本 512 KiB を Base64 にしても収まる。超過は `413`。ほかの口の上限 16 MiB は変えない。
+- 成功は `204`。取り消された頼みと知らない `<id>` は `404` で、描き手は結果を捨てる。依頼・現在の素材との入力の照合が外れたら結果を保存せず、依頼を `stale` にして `409`（`stale-source`）を返す。形が違えば `400`。
 
 ## セッションの切り替えの知らせ
 
@@ -447,4 +453,4 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## 状態コード
 
-成功で body の無いもの（ack・途中経過・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
+成功で body の無いもの（ack・途中経過・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。

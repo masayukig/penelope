@@ -163,7 +163,16 @@
 
 - `mood` は `null` または空白だけでない 1,024 文字以下の文字列です。`sleepiness` は 0 以上 100 以下の数です。`sleep.state` は `awake`、`falling_asleep`、`asleep` のいずれかです。後ろ 2 つには RFC 3339 の `wake_at` が必要で、`awake` では省きます。
 - `mood_face` と `outfit` は省略できます（[ADR-0097](adr/0097-serve-the-camera-from-the-house.md) の Decision 項 4）。`mood_face` は気分の顔で、[表情](#発言の表情と画像)の 9 種の 1 つか `null` です。`outfit` はいまの服で、`{id: string, name: string}` か `null` です。`id` は英小文字か数字で始まる英小文字・数字・`-` の 40 文字以下、`name` は空白だけでない 40 文字以下です。どちらも省略と `null` を同じに扱い、気分の顔は `neutral`、いまの服は「たんすを持たない」として読みます。`protocol` の番号は変えません。
-- 家は `outfit.id` が前の写しと変わったら、[着替えの出来事](#着替えの出来事)を記録します。
+- `avatar_revision` は確定済み `avatar/` の Git ツリー ID（小文字 16 進 40 または 64 文字）か `null` です。区別できない旧配置では省きます。現在の `avatar_revision` と一致する `HouseWardrobeView` がなければ、家は立ち絵を候補に出しません。服の名前と着替えの表示には影響しません。
+- 写しの差だけでは着替えを記録しません。`outfit_changes` で着替えを別に受け取ります。[着替えの出来事](#着替えの出来事)を参照してください。
+
+#### 版が混在するとき
+
+新しい家は `protocol: 3` の正常な `sync` 応答に `X-House-Avatar-Photo: 1` を付けます。配置は同じ接続先からこの値を受け取るまでは、`mood_face`・`outfit`・`avatar_revision`・`outfit_changes` を送らず、写真の追加 API も呼びません。応答からこの値が消えたときは追加欄を外します。追加欄つきの `sync` が `400` なら、切り戻しの可能性があるので、追加欄だけを除いた要求を一度だけ送り直します。既存の `ack`・`protocol: 3`・`X-House-Owner-Wake` は変えません。この縮退中も通常の同期・同行・起床・会話配送を続けます。
+
+家を先に上げます。新しい家と旧配置では、写真の欄がないだけで既存の機能は変わりません。旧アプリは `events=outfit` を付けず、着替えの行を受け取りません。新アプリが旧家でカメラの口を使えなければ、背景だけ撮れます。履歴や SSE が `events=outfit` を拒んだ場合は、同じ口を指定なしで使います。
+
+移行前に SQLite のオンラインバックアップを取り、切り戻す場合は旧版を移行済み DB には向けず、そのバックアップを戻します。バックアップ時点より後の変更が失われる範囲を切り戻し前に確認します。切替と切り戻しの検証では、旧家と新配置、新家と旧配置、旧アプリと新家の各組み合わせで通常の同期・同行・起床・会話配送が続くことを確認します。
 - `activity` は省略できます。指定する場合は `idle`（ターン外）、`thinking`（ターン中）、`tool`（ツール使用中）のいずれかです。思考・ツール名・引数・出力は受け取りません。
 - `status` に居場所は入りません。エージェントに返す住人の `status` には `mood`、あれば `mood_face`、`sleep` だけが入り、`sleepiness`、`activity`、いまの服は入りません。最後の `sync` から 15 秒以上たった場合、未接続の場合、家を再起動した場合は、次の `sync` まで表示上の `status` は `null` です。
 - 発言の振り分けには表示の期限とは別に、SQLite にある最後の写しを使います。切断や家の再起動を、住人が起きたとみなしません。写しがまだなければ寝ているとは判定できないので、同室なら届け待ちに入れます。backend と家の状態には通信の分だけずれがあり得ます。
@@ -189,21 +198,24 @@
 
 `PUT /v1/agent/stock/pictures/<picture-id>` は 1 枚の立ち絵を受け取ります。
 
-- `<picture-id>` は描き手が付ける小文字の UUID です。同じ ID をもう一度届けると、何も変えずに `200` を返します。
-- 本文は `HouseStockUpload` です。`outfit_id` と `pose.id` は[たんすの ID の形](wardrobe.md#記憶の中のファイル)、`pose.name` は 40 文字以下、`face` は表情の 1 つか、顔が見えないポーズなら `null`、`slot` は `pool`（おまかせ）か `named`（指名）です。
-- `full_only` が `true` なら `images` は `full` だけ、`false` なら `full`・`knee`・`bust` の 3 つです。それぞれ標準の Base64 の PNG で、アルファを持ち、8 MiB 以下、各辺 2,048 画素以下です。合わなければ絵ごと `400` で断ります。
-- `replaces` には、入れ替えで消す絵の ID を指定できます。呼び手の「使った」絵なら、新しい絵の保存と同じトランザクションで消します。それ以外（無い、まだ使っていない、ほかのエージェントの絵）は無視します。
-- 保存すると在庫が `max_size` を超えるときは、最後の status の写しのいまの服でない服の、まだ使っていない絵を、古い順に消します。それでも収まらなければ、何も保存せずに `507`（`stock-full`）で断ります。
+- `<picture-id>` は描き手が絵ごとに発行する小文字の UUIDv7 です。同じ絵の再送でだけ同じ ID を使います。画像の ID も退役後を含めて再利用しません。
+- 本文は `HouseStockUpload` です。`outfit_id` と `pose.id` は[たんすの ID の形](wardrobe.md#記憶の中のファイル)、`pose.name` は 40 文字以下、`face` は表情の 1 つか、顔が見えないポーズなら `null`、`slot` は `pool`（おまかせ）か `named`（指名）です。`source` は[描画入力](wardrobe.md#描画入力の照合)の指紋です。
+- `full_only` が `true` なら `images` は `full` だけ、`false` なら `full`・`knee`・`bust` の 3 つです。それぞれ標準の Base64 の透過 WebP で、8 MiB 以下、各辺 2,048 画素以下です。本文は 34 MiB 以下です。形や画像が不正なら `400`、本文超過は `413` です。
+- 受理済み ID に同じ本文を再送したら、在庫にある間は変更なしで `200` です。異なる本文で同じ ID は `409`（`picture-id-conflict`）。他の住人の ID には内容を返さず `404` です。退役した ID の再送は `410`（`picture-retired`）で、`replaces` も実行しません。新規受理は ID の発行から 24 時間未満、未来へ 1 分以内に限り、期限外は `410`（`picture-expired`）です。退役 ID は発行から 24 時間まで保持します。バックアップからの復元時は、復元より前に発行された ID の新規受理も拒みます。
+- 家は、最新の status と同じ `avatar_revision` の `HouseWardrobeView` で、姿・服・ポーズの指紋を照合します。入力が無いか違えば `409`（`stale-source`）です。新しい在庫は鮮度内の status のいまの服だけ受け取り、それ以外は `409`（`stale-outfit`）です。家は `source.face` が札の `face` と一致し、ポーズの `faceless`、`named`、`full_only`、`moods` と矛盾しないことも確かめます。
+- `replaces` は呼び手の使用済みの絵で、同じ服・顔（顔なしも同じ値）・用途・構図組であるものだけを受け付けます。指名なら同じポーズも必要です。対象がすでに無いときは入れ替えなしで続けます。未使用や別の枠なら `409`（`invalid-replacement`）、他の住人の ID は `404` です。新しい絵の行の確定と、古い絵の退役は同じトランザクションで行います。
+- 正常な `replaces` で減る容量を引いても `max_size` を超える場合は、新旧とも変更せず `507`（`stock-full`）です。旧い服の未使用の絵は上限だけを理由に消しません。家は在庫に補充停止を記録し、カメラに伝えます。絵の受理に成功したときか、回収・破棄・上限変更で空きが増えたときに解除します。描き手の一時的な進捗が期限切れでも停止の表示は残ります。
 
-`DELETE /v1/agent/stock/pictures/<picture-id>` は、呼び手の絵を消します。無い絵でも `204` です。
+`DELETE /v1/agent/stock/pictures/<picture-id>` は、呼び手の絵を退役させます。無い絵または退役済みは `204`、他の住人の ID は `404` です。
 
-`PUT /v1/agent/stock/progress` は、描き手の状態（`HouseStockProgress`）を受け取ります。`state` は `idle`、`working`、`unavailable`（sd-webui に届かない）です。`items` は枠ごとの状態で、`target` はおまかせの枠（`{slot: "pool", face}`）か指名の枠（`{slot: "named", pose_id}`）、`state` は `queued`・`drawing`・`failed`、`eta_seconds` は見積もれるときだけ入る非負の整数です。`items` は 64 件までです。家はメモリにだけ持ち、最後に受けてから 60 秒たつと `idle` として扱います。描き手は、描いている間は 20 秒以内に送り直します。
+`PUT /v1/agent/stock/progress` は、描き手の状態（`HouseStockProgress`）を受け取ります。`state` は `idle`、`working`、`unavailable`（描画先または切り抜きが利用不能）です。容量不足は最後の進捗とは別に家が管理します。`items` は枠ごとの状態で、`target` はおまかせの枠（`{slot: "pool", face}`）か指名の枠（`{slot: "named", pose_id}`）、`state` は `queued`・`drawing`・`failed`、`eta_seconds` は見積もれるときだけ入る非負の整数です。`items` は 64 件までです。家はメモリにだけ持ち、最後に受けてから 60 秒たつと `idle` として扱います。描き手は、描いている間は 20 秒以内に送り直します。
 
 `PUT /v1/agent/wardrobe` は、画面に出す見本と指名できるポーズ（`HouseWardrobeView`）を受け取り、置き換えます。
 
 - `outfit` は、いまの服の ID と、見本があればその SHA-256（小文字の 16 進 64 文字）です。たんすが無ければ `null` です。家は、いまの服の正を status の写しとします。ここで受けた `outfit.id` が写しの ID と同じときだけ、その見本をいまの服の見本として出します。
 - `named_poses` は、指名できるポーズの `id`・`name`・`full_only`・合う気分（`moods` か `faceless`）と、見本があればその SHA-256 です。8 件までです。
 - 応答の `missing_samples` は、家がまだ持っていない見本の SHA-256 です。描き手は `PUT /v1/agent/wardrobe/samples/<sha256>` で届けます。本文は `{data}` で、標準の Base64 の WebP、512 KiB 以下です。中身の SHA-256 がパスと違えば `400` です。
+- `avatar_revision` はこの一覧を得たツリー ID です。status の `avatar_revision` と合わない場合は `409`（`stale-source`）で、描き手は最新の入力で比べ直します。`source` は姿・服とポーズごとの[描画入力](wardrobe.md#描画入力の照合)の一覧です。描き手は最新の確定済み入力を送ります。家は照合できなくなった在庫を撮影候補から外して退役させます。同じ内容を送り直しても在庫は変えません。
 - 家は、最後に受けた `HouseWardrobeView` が指さない見本を消します。
 
 ## 人のログイン
@@ -359,11 +371,12 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 
 ### 着替えの出来事
 
-家は、`sync` の `status.outfit.id` が、保存してある前の写しの ID と違うとき、着替えの出来事を 1 件記録します（[ADR-0092](adr/0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md) の Decision 項 3）。前の写しにいまの服が無いとき（最初の写し）と、新しい写しにいまの服が無いときは記録しません。
+家は `sync` の `outfit_changes`（`HouseOutfitChange[]`、発生順で最大 50 件）から、着替えの出来事を記録します。[ADR-0092](adr/0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md) の Decision 項 3 に従い、見本がなくても名前と着替えの行は出せます。初回移行・状態の初回同期・服なしへの変化は着替えではありません。
 
-- 記録する会話は、その時点でエージェントがいるところです。部屋にいればその部屋、本人と一緒に出かけていれば外出先の会話、どちらでもなくオーナーが設定されていればオーナーとの 1 対 1 です。どれでもなければ記録しません。
+- 1 件は `{id, occurred_at, outfit: {id, name}, context?}` です。`id` は backend が変化ごとに発行する小文字の UUID、`occurred_at` は確定時の RFC 3339 UTC です。不正な形は `400`。家は認証済みの住人と変更 ID の組で重複を除き、同じ変更は一度しか記録しません。正常な `sync` が受領を示します。
+- 家は対応する `sync` 応答に、住人の会話の継続を示す `outfit_context`（不透明な文字列）を返します。会話は在室中の部屋、同行中のオーナーの外出先、どちらでもなければオーナーとの 1 対 1 の順です。どれでもなければ省略します。家が発行した証明は同じ住人にだけ有効です。受信側は[前後の読み取り](receivers.md#家のプラグイン)で変更がその発行後と分かるときにだけ `context` に添えます。家は発行から受領まで会話が変わらなかったと確認できる場合だけ、その会話に記録します。いったん退出して同じ会話に戻った場合も、以前の証明は無効です。証明が無い・期限切れ・移動・再起動などで確認できない変更は、現在の会話へ転送せず受領だけします。証明と受領記録の保持は 24 時間、24 時間を過ぎた変更は記録しません。
 - 型は `HouseOutfitEvent` です。`{id, occurred_at, actor, kind: "outfit", outfit: {id, name}, seq}` に、会話に応じて `room`、`dm`、`outing` のどれかが付きます。`actor` は着替えたエージェントです。
-- `events=outfit` を付けた履歴と流れにだけ出します。履歴では部屋・1 対 1・外出先の出来事と同じ並びに入り、流れでは `room`・`dm`・`outing` のイベントとして届きます。付けていない要求には、この出来事を除いた並びを返します。`seq` は会話の中で連番ではないので、除いても読み直しの手順は変わりません。
+- `events=outfit` を付けた履歴と流れにだけ出します。履歴の型は `HouseRoomHistoryWithOutfit`・`HouseDirectHistoryWithOutfit`・`HouseOutingHistoryWithOutfit`、SSE の型は `HouseStreamEventsWithOutfit` です。履歴では部屋・1 対 1・外出先の出来事と同じ並びに入り、流れでは `room`・`dm`・`outing` のイベントとして届きます。付けていない要求には、この出来事を除いた並びを返します。`seq` は会話の中で連番ではないので、除いても読み直しの手順は変わりません。
 - エージェントには配送しません。未読、`last_speech`、APNs には数えません。既読の `through` には指定できます。
 - 家の Web とアプリは「〇〇が『黒のパンツスーツ』に着替えました」のように 1 行で出します。
 
@@ -377,25 +390,27 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 | `POST /api/camera/shots` | `HouseCameraShot` | `204` |
 | `DELETE /api/camera/pictures/<picture-id>?framing=<構図>` | なし | `204` |
 | `POST /api/camera/agents/<agent-id>/retry` | なし | `204` |
-| `GET /api/camera/images/<image-id>` | なし | `200`、PNG のバイト列 |
+| `GET /api/camera/images/<image-id>` | なし | `200`、透過 WebP のバイト列 |
 | `GET /api/agents/<agent-id>/samples/<sha256>` | なし | `200`、WebP のバイト列 |
 
 #### カメラを開く
 
 `PUT /api/camera/view` は、カメラを開いた会話を伝え、その会話のカメラの材料（`HouseCamera`）を受け取ります。`X-House-Connection` で、その画面が開いた SSE を指定します。無いか無効なら `409`（`connection-required`）です。`conversation` は `{kind: "room", room_id}`、`{kind: "dm", agent_id}`、`{kind: "outing"}` のいずれかです。無い会話や読めない会話は `404`、不正な本文は `400` です。この操作は居場所も既読も変えません。
 
-- 家は接続ごとに、開いている会話をメモリに持ちます。最後に受理してから 30 秒後、またはその前に接続が切れたり資格が失効したりしたときに消します。アプリは、カメラを開いている間、15 秒ごとに同じ要求を送ります。閉じるときは `conversation: null` を送ります。
+- 家は接続ごとに、開いている会話をメモリに持ちます。最後に受理してから 30 秒後、またはその前に接続が切れたり資格が失効したりしたときに消します。アプリは、カメラを開いている間、5 秒ごとに同じ要求を送ります。閉じるときは `conversation: null` を送ります。
 - `waiting` は、オーナーが「描けたら呼ぶ」で待っているポーズ（`{agent_id, pose_id}`）の一覧で、8 件までです。省くと空です。送るたびに置き換えます。
-- 開いている間、材料が変わるたびに、家はその接続に SSE の `camera` で新しい `HouseCamera` の全体を送ります。アプリは置き換えます。変わるのは、顔ぶれ（出入り、眠り）、いまの服、気分の顔、絵（届いた、使われた、捨てられた）、描き手の状態です。
-- `ready` を受け取り直したら、アプリは新しい `connection` で `PUT /api/camera/view` を送り直します。
+- 開く要求には、新しく開いた画面ごとに発行した `view_id`（小文字の UUID）を付けます。同じ画面の更新は順に送り、同じ `view_id` を使います。閉じる要求は `{conversation: null}` です。
+- 家は `PUT` 応答と SSE の `camera` に、同じ接続内で単調増加する `generation`、`view_id`、`checked_at`、`valid_until` を付けます。時計の 2 欄は RFC 3339 UTC です。材料の全体を作るたびに世代を進めます。出入り・眠り・status の鮮度切れ、服・気分・在庫・描き手の状態の変化で、家は新しい全体を送ります。`valid_until` はカメラを開いている期限と候補に含む status の鮮度期限の最も早い時刻です。
+- アプリは現在の接続と `view_id` の応答だけを使い、受け取った最新世代以下は捨てます。家が退役・破棄した絵は新しい世代から除かれ、以後の世代には戻りません。端末で破棄した絵は成功応答を待たず、撮影の候補から外します。画像を読む途中の古い応答も現在の候補へ戻しません。
+- アプリは SSE が切れたか、`valid_until` を過ぎたか、鮮度を確認できない間は、手元に画像があっても住人を重ねず背景だけ撮ります。端末の時計だけに頼らず、同じ接続の `PUT` の `checked_at` とその送信からの単調時計の経過で、家の現在時刻の安全側の上限を求めます。`ready` を受け取り直したら前の世代は使わず、新しい `connection` で要求を送り直します。
 
 `HouseCamera.residents` は、次のすべてを満たすエージェントです。並びは間取りと同じです。
 
 - その会話にいる。部屋ならその部屋の `occupants`、1 対 1 なら相手が部屋にも外出先の会話にもいないときのその相手、外出先なら本人の同行者です。
 - 呼び手がそのエージェントのオーナーである。
-- SQLite にある最後の status の写しが `awake` である。写しが無いエージェントは入りません。
+- status の写しが鮮度内（接続中で最後の `sync` から 15 秒未満）で、`awake` である。写しが無い、切断した、鮮度が切れたエージェントは入りません。
 
-各エージェントは `id`・`name`・`kind` と `stand` を持ちます。最後の写しにいまの服が無ければ `stand` は `null` です（立ち絵を持たないエージェント）。あれば `HouseCameraStand` です。
+各エージェントは `id`・`name`・`kind` と `stand` を持ちます。最後の写しにいまの服が無ければ `stand` は `null` です（立ち絵を持たないエージェント）。あれば `HouseCameraStand` です。最新の版の描画入力を家で確認できなければ、`pictures` と `named_poses` は空です。
 
 | 欄 | 中身 |
 | --- | --- |
@@ -407,22 +422,30 @@ Web は同じオリジンから呼びます。既読更新、前面表示、端�
 
 - 絵（`HouseStandingPicture`）は `id`、`pose`（`id` と `name`）、`face`、`used`、`full_only`、`images` を持ちます。`images` は構図ごとの `{id, width, height}` で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` です。バイト列は `GET /api/camera/images/<image-id>` で取ります。
 - 指名できるポーズ（`HouseNamedPose`）は `pose`、`full_only`、あれば見本の `sample`、`picture`、`drawing` を持ちます。`picture` は、いまの服・そのポーズ・`face`（顔が見えないポーズは顔なし）の `slot` が `named` の絵で、まだ使っていない絵があればそれ、無ければ使った絵、どちらも無ければ `null` です。
-- `drawing`（`HouseDrawing`）は、描き手が最後に知らせた、その枠の状態です。`{state: "queued"}`（順番待ち）、`{state: "drawing"}`（描いています）、`{state: "failed"}`（描けませんでした）、`{state: "unavailable"}`（いまは描けません）、`{state: "idle"}`（描いていない）のいずれかです。`queued` と `drawing` には、見積もれるときだけ `eta_seconds` が付きます。描き手の `state` が `unavailable` なら、どの枠も `unavailable` です。
-- アプリは、`pictures` が空のエージェントを場所取りとして出し、写しません。`pictures` の先頭から出し、撮った後は次の絵に替えます。
+- `drawing`（`HouseDrawing`）は、その枠の状態です。`{state: "queued"}`（順番待ち）、`{state: "drawing"}`（描いています）、`{state: "failed"}`（描けませんでした）、`{state: "unavailable"}`（いまは描けません）、`{state: "stock-full"}`（在庫の上限に達したため補充を停止しました）、`{state: "idle"}`（描いていない）のいずれかです。`queued` と `drawing` には、見積もれるときだけ `eta_seconds` が付きます。`unavailable` や `stock-full` は全枠に適用し、鮮度内の既存在庫で撮れます。
 
 #### 撮った、捨てた、描き直す
 
-- `POST /api/camera/shots` は、写真に写した絵（`{pictures: [{agent_id, picture_id}]}`、1〜50 件）に「使った」印を付けます。アプリは、写真を写真アプリか下書きの少なくとも一方に残せたときにだけ送ります。`X-House-Connection` は要りません。流れが切れていた間の分も、後から送れます。
+- `POST /api/camera/shots` は、シャッター時に固定した構成で実際に写した絵（`{pictures: [{agent_id, picture_id}]}`、1〜50 件）に「使った」印を付けます。アプリは写真アプリか下書きの少なくとも一方に残せたときだけ送ります。応答を得られなければ、同じ家・同じオーナーとして再接続後にも同じ組を再送します。いまの服・会話・世代で取り直さず、`X-House-Connection` も要求しません。不正な本文は `400` です。背景だけの場合は送信しません。別端末の撮影は予約・排他しないため、同じ絵が 2 枚の写真に写ることがあります。
 - 呼び手がオーナーでないエージェントが 1 件でもあれば、何も変えずに `404` です。オーナーであるエージェントの、すでに無い絵と、すでに使った絵は、そのまま成功として扱います。
 - `DELETE /api/camera/pictures/<picture-id>` は、その絵の画像と行をすぐ消します。`framing` は、捨てたときに出ていた構図（`full`・`knee`・`bust`）で、必須です。不正なら `400` です。家は、エージェント・ポーズ・構図・絵の顔ごとの捨てた数を 1 増やします。呼び手がオーナーでないエージェントの絵は `404`、すでに無い絵は `204` です。
 - `POST /api/camera/agents/<agent-id>/retry` は、そのエージェントの `HouseStock.retries` を 1 増やします。相手がいないか、呼び手がオーナーでなければ `404` です。
-- どの操作も、そのエージェントの `rev` を増やします。描き手は、次の `GET /v1/agent/stock` で変化を知ります。
+- 家は状態が実際に変わったときにだけ、そのエージェントの `rev` を増やします。使用済みの時刻や捨てた数を再送で更新しません。描き手は、次の `GET /v1/agent/stock` で変化を知ります。
+
+#### iPhone の撮り方
+
+- 会話の **＋** からは毎回住人なしで、プロフィールの **一緒に撮る** からはその住人だけを選んで開きます。前の並びは復元しません。顔の列から住人を自由に追加・解除できます。
+- 写真の下端中央にシャッターを置きます。立ち絵の位置と大きさは指で動かし、複数の住人がいるときは選択中の住人の追加操作で前後を変えます。全身・膝から上・バストアップを切り替えます。膝から上とバストアップは初めに切り口を写真の下端に置き、指で動かせます。全身だけのポーズでは他の構図を選べません。
+- 新しい服・気分の絵に替えるときは、位置・大きさ・重なり順と、選べる限り構図を保ちます。絵がなければ場所取りに「いま撮ると写りません」と出します。眠った、出た、鮮度が切れた住人は重ねず、変化を 1 行で知らせます。
+- 指名のシートは先頭に **おまかせ** を置き、各ポーズの見本（なければ代わりの印）、全身だけの印、用意の状態を出します。用意できていれば **呼ぶ**、順番待ちや描画中なら **描けたら呼ぶ**、失敗には **もう一度** を出します。待ち時間を見積もれるときだけ秒数を出します。捨てる操作はシャッターから離し、取り消しは設けません。
+- シャッター時に、現時点で描画できる絵の ID、構図、位置、大きさ、前後を固定します。その後に受け取った更新は次の撮影だけに使います。撮れたら次の未使用の絵を優先し、同じ枠の代わりがなければ使用済みの絵が使えます。撮った写真は任意で見返せます。連写の途中に確認を挟みません。次の絵を出したファインダーと、撮った写真を区別します。
+- 同じ合成結果を写真アプリに保存し、下書きにも追加します。下書きが 4 枚でいっぱいなら写真アプリだけに保存し、そのことを知らせます。写真アプリへの保存だけ失敗したら下書きだけに残ったことを知らせます。両方失敗したら写真を残せなかったと知らせ、絵は消費しません。撮ったことだけで写真を家へ送りません。
 
 #### 画像
 
-- `GET /api/camera/images/<image-id>` は、呼び手がオーナーであるエージェントの立ち絵の画像だけを返します。それ以外と、無い画像は `404` です。`Content-Type: image/png` と `X-Content-Type-Options: nosniff` を付けます。
+- `GET /api/camera/images/<image-id>` は、呼び手がオーナーであるエージェントの立ち絵の画像だけを返します。それ以外と、無い画像は `404` です。`Content-Type: image/webp` と `X-Content-Type-Options: nosniff` を付けます。
 - `GET /api/agents/<agent-id>/samples/<sha256>` は、呼び手がそのエージェントのオーナーなら、家が持つ見本を返します。オーナーでない人には、その見本がいまの服の見本で、その人にいまの服を返す間だけ返します。それ以外は `404` です。`Content-Type: image/webp` です。
-- キャッシュは[ほかの画像](#人の画面の-api)と同じです。cookie で取った応答だけ `private, max-age=300, immutable`、端末の資格で取った応答は `no-store` です。
+- 立ち絵と見本の GET の応答は `Cache-Control: no-store` です。カメラが表示用に保持する画像は、その接続で現在の世代が許す間だけ合成に使います。
 
 ### 会話の既読
 
@@ -654,17 +677,19 @@ CLI に会話の履歴を読む操作はありません。引数や設定が不�
 
 | 表 | 欄 |
 | --- | --- |
-| `agent_status`（既存） | `mood_face`、`outfit_id`、`outfit_name`、`outfit_changed_ms` を足す。どれも `NULL` を許す |
-| `agent_wardrobes` | `subject`、`outfit_id`、`outfit_sample`、`named_poses`（JSON）、`updated_ms`。エージェントごとに最後の `HouseWardrobeView` の 1 行 |
+| `agent_status`（既存） | `mood_face`、`outfit_id`、`outfit_name`、`outfit_changed_ms`、`avatar_revision` を足す。どれも `NULL` を許す |
+| `agent_wardrobes` | `subject`、`outfit_id`、`outfit_sample`、`named_poses`（JSON）、`avatar_revision`、`source`（JSON）、`updated_ms` |
+| `outfit_change_receipts` | `subject`、`change_id`、`expires_ms` |
 | `wardrobe_samples` | `subject`、`sha256`、`size`、`created_ms` |
-| `standing_pictures` | `id`、`subject`、`outfit_id`、`face`、`pose_id`、`pose_name`、`slot`、`full_only`、`size`、`created_ms`、`used_ms`。`face` と `used_ms` は `NULL` を許す |
+| `standing_pictures` | `id`、`subject`、`outfit_id`、`face`、`pose_id`、`pose_name`、`slot`、`full_only`、`source`、`upload_hash`、`size`、`created_ms`、`used_ms` |
+| `standing_retired` | `id`、`subject`、`expires_ms` |
 | `standing_images` | `id`、`picture_id`、`framing`、`width`、`height`、`size` |
 | `standing_discards` | `subject`、`pose_id`、`framing`、`face`、`count`。捨てた数だけを持つ |
-| `stock_state` | `subject`、`rev`、`retries` |
+| `stock_state` | `subject`、`rev`、`retries`、`stock_full` |
 
 - 着替えの出来事は既存の `events` に `kind` が `outfit` の行として入れます。届け待ち（`pending`）には入れません。
 - 立ち絵と見本の画像のバイト列は SQLite に入れず、設定の `stock.dir` の下に 1 画像 1 ファイルで置きます。ファイルは一時の名前で書いてから名前を変え、行はファイルを置いた後に確定します。行を消すときは、行を消してからファイルを消します。
-- 家は起動時に、ファイルの無い画像の行と、その絵の行を消します。行の無いファイルも消します。消した分は、描き手が在庫を比べ直して描き足します。
+- 家は起動時に、ファイルの無い画像の絵を退役させます。行の無いファイルも消します。消した分は、描き手が在庫を比べ直して描き足します。退役の記録と絵の行の削除は同じトランザクションに入れます。
 - 設定から外れたエージェントと、`owner_login` が無くなったエージェントの絵・見本・行は、起動時に消します。
 - カメラを開いている接続、描き手の状態、`rev` を待つ要求はメモリにだけ持ちます。家を再起動すると、アプリは開き直し、描き手は送り直します。`rev` と `retries` は SQLite に持つので、再起動で小さくなりません。
 

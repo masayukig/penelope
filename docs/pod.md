@@ -128,11 +128,10 @@ git -C /memory archive --format=tar --output="$backup/extensions.tar" '<正常�
 立ち絵を描くプロセスである（[ADR-0096](adr/0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)）。何をどう描くかは [wardrobe.md の「描き手」](wardrobe.md#描き手) にある。
 
 - sandbox のコンテナの中で、ユーザー `agent`（UID 1000）として動く。runner が立ち上がるときに子プロセスとして起こし、落ちたら 5 秒から倍にして最大 5 分まで間を空けて起こし直す。runner が止まるときに止める。Pi のセッション、裏の仕事、サブエージェントとは別で、出来事を入れない。
-- 動くのは、`HOUSE_URL`・`HOUSE_TOKEN`（家）と `SDCTL_URL`（sd-webui）が設定されていて、`PENELOPE_DRAWER` が `off` でないときである。どれかが無ければ起こさない。
-- 外向きの通信は 3 つで、どれも sandbox の UID の通信として Sentinel を通る。backend の sandbox 向けの口（[sandbox-api.md の「描き手」](sandbox-api.md#描き手)）、家のエージェント用 API（[house.md の「立ち絵の在庫」](house.md#立ち絵の在庫)）、sd-webui（`sdctl` と、空きを見る `GET /sdapi/v1/progress`）である。鍵はどれもサロゲートで、新しい登録は要らない。
+- 動くのは、`HOUSE_URL`・`HOUSE_TOKEN`（家）と `SDCTL_URL`（sd-webui）が設定され、`PENELOPE_DRAWER=on` のときだけである。自動補充は既定で無効。試験配置で描画先と切り抜きの条件を満たすことを確認してから広げる。
+- 外向きの通信は 3 つで、どれも sandbox の UID の通信として Sentinel を通る。backend の sandbox 向けの口（[sandbox-api.md の「描き手」](sandbox-api.md#描き手)）、家のエージェント用 API（[house.md の「立ち絵の在庫」](house.md#立ち絵の在庫)）、sd-webui（`sdctl` と切り抜きの `/rembg`）である。鍵はどれもサロゲートで、新しい登録は要らない。
 - 読むファイルは `/memory/avatar/` の `appearance.yaml`・`wardrobe.yaml`・`poses.yaml`・`sdctl-params.yaml` である。書くのは HOME の下の作業の場所（`~/.cache/penelope/drawer/`）だけで、描きかけの絵を置き、1 枚ごとに消す。`/memory` には書かない。
-- 切り抜きのモデル（`isnet-anime` の ONNX、168 MB）は sandbox の image の `/opt/penelope/models/` に入れる。Dockerfile が版と SHA-256 を固定して取る。配置は何も mount しない。
-- 切り抜きは描き手とは別の短いプロセスで行い、1 枚ごとに終わる。下調べでは、ピークのメモリが約 1.8 GB、CPU 時間が 1 枚約 3 秒だった。sandbox のコンテナのメモリの上限には、エージェントの作業の分に加えて 2 GiB の余裕を持たせる。足りなければ切り抜きのプロセスが落ち、描き手はその 1 枚を失敗として数える。
+- 初版の切り抜きは共有 sd-webui の `/rembg` に `isnet-anime` を指定する。描き手の中でマスクを受け取る段として分け、後から差し替えられるようにする。sandbox image に ONNX の実行環境や重みを必須にしない。拡張が無い、または使えなければ新しい絵を描かず、家の既存在庫は利用できる。
 - 描き手のログは sandbox の標準エラーに 1 行ずつ出す。描いた枠、かかった秒、弾いた理由、家と backend の応答の番号だけを書く。タグ、気分の文、画像は書かない。
 - 記憶の外の姿の置き場（`/etc/penelope/avatar/` など）を、penelope の image は読まない。配置がそこを `SDCTL_PARAMS` やオーナーの skill で指している間は、その配置の道具がそこを読む。
 
