@@ -1,7 +1,8 @@
 import {
-  HOUSE_EXPRESSIONS, HOUSE_REPLY_TEXT_MAX, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX,
+  HOUSE_EXPRESSIONS, HOUSE_OPTIONAL_EVENTS, HOUSE_REPLY_TEXT_MAX, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX,
+  WARDROBE_ID, WARDROBE_NAME_MAX, WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX, WARDROBE_POSES_MAX, WARDROBE_SAMPLE_MAX_BYTES,
   type HouseAgentStatus, type HouseApnsRegistrationRequest, type HouseAppTokenRequest, type HouseConversationViewRequest, type HouseExpression, type HouseImage,
-  type HouseLocationUpload, type HouseReadRequest, type HouseSync,
+  type HouseLocationUpload, type HouseOutfitChange, type HousePhotoStatus, type HouseReadRequest, type HouseSync, type HouseWardrobeView, type OutfitRef, type PoseMoods,
 } from "@penelope/contract";
 
 import { publicKeyOf } from "./apns.ts";
@@ -16,6 +17,14 @@ export type LocationInput = Omit<HouseLocationUpload, "measured_at"> & { measure
 export const PENDING_LIMIT = 50;
 
 export class InvalidInput extends Error {}
+export class BodyTooLarge extends Error {}
+
+export function wantsOutfit(query: URLSearchParams): boolean {
+  const requested = query.getAll("events");
+  if (requested.length === 0) return false;
+  if (requested.length === 1 && requested[0] === HOUSE_OPTIONAL_EVENTS[0]) return true;
+  throw new InvalidInput("unsupported optional events");
+}
 
 export function object(value: unknown, label: string, keys: readonly string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new InvalidInput(`${label} must be an object`);
@@ -183,10 +192,123 @@ function sleepOf(value: unknown): HouseAgentStatus["sleep"] {
   throw new InvalidInput("status.sleep must be awake without wake_at, or falling_asleep or asleep with an RFC 3339 wake_at");
 }
 
+const SHA256 = /^[a-f0-9]{64}(?![\s\S])/;
+const GIT_TREE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/;
+const OUTFIT_CONTEXT = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|\+00:00)(?![\s\S])/;
+
+function matching(value: unknown, label: string, pattern: RegExp): string {
+  if (typeof value !== "string" || !pattern.test(value)) throw new InvalidInput(`invalid ${label}`);
+  return value;
+}
+
+export function sampleHashOf(value: unknown): string {
+  return matching(value, "sample SHA-256", SHA256);
+}
+
+export function sampleBytesOf(value: unknown): Buffer {
+  const { data } = object(value, "sample", ["data"]);
+  if (typeof data !== "string" || data.length % 4 !== 0 || !BASE64.test(data)) throw new InvalidInput("invalid sample base64");
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.byteLength > WARDROBE_SAMPLE_MAX_BYTES) throw new BodyTooLarge();
+  if (bytes.toString("base64") !== data || bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WEBP" ) {
+    throw new InvalidInput("sample must be a base64 WebP");
+  }
+  return bytes;
+}
+
+function outfitRef({ id, name }: Record<string, unknown>): OutfitRef {
+  const label = string(name, "name");
+  if ([...label].length > WARDROBE_NAME_MAX) throw new InvalidInput("name is too long");
+  return { id: matching(id, "wardrobe ID", WARDROBE_ID), name: label };
+}
+
+function expressionOf(value: unknown): HouseExpression {
+  const face = HOUSE_EXPRESSIONS.find((expression) => expression === value);
+  if (face === undefined) throw new InvalidInput("invalid face");
+  return face;
+}
+
+function poseMoods({ moods, faceless }: Record<string, unknown>): PoseMoods {
+  if (faceless === true && moods === undefined) return { faceless };
+  if (faceless !== undefined && faceless !== false) throw new InvalidInput("invalid faceless pose");
+  if (moods === undefined) return {};
+  const [first, ...rest] = [...new Set(array(moods, "moods", HOUSE_EXPRESSIONS.length).map(expressionOf))];
+  if (first === undefined) throw new InvalidInput("pose moods must not be empty");
+  return { moods: [first, ...rest] };
+}
+
+function bool(value: unknown, label: string): boolean {
+  if (typeof value !== "boolean") throw new InvalidInput(`${label} must be a boolean`);
+  return value;
+}
+
+function wardrobeMap<T>(value: unknown, label: string, max: number, parse: (value: unknown) => T): Record<string, T> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new InvalidInput(`${label} must be an object`);
+  const entries = Object.entries(value);
+  if (entries.length > max) throw new InvalidInput(`${label} has too many entries`);
+  return Object.fromEntries(entries.map(([id, item]) => [matching(id, "wardrobe ID", WARDROBE_ID), parse(item)]));
+}
+
+function wardrobeOf(value: unknown, outfit: OutfitRef | null): HouseWardrobeView {
+  const { outfit_sample, named_poses, source } = object(value, "wardrobe_view", ["outfit_sample", "named_poses", "source"]);
+  const { figure, outfits, poses } = object(source, "wardrobe_view.source", ["figure", "outfits", "poses"]);
+  const outfitSources = wardrobeMap(outfits, "outfit sources", WARDROBE_OUTFITS_MAX, (item) => matching(item, "outfit digest", SHA256));
+  const poseSources = wardrobeMap(poses, "pose sources", WARDROBE_POSES_MAX, (item) => {
+    const fields = object(item, "pose source", ["digest", "named", "full_only", "moods", "faceless"]);
+    return { digest: matching(fields.digest, "pose digest", SHA256), named: bool(fields.named, "named"), full_only: bool(fields.full_only, "full_only"), ...poseMoods(fields) };
+  });
+  if (outfit ? !Object.hasOwn(outfitSources, outfit.id) : outfit_sample !== undefined) throw new InvalidInput("wardrobe view disagrees with outfit");
+  const named = new Set(Object.entries(poseSources).filter(([, pose]) => pose.named).map(([id]) => id));
+  const namedPoses = array(named_poses, "named_poses", WARDROBE_NAMED_POSES_MAX).map((item) => {
+    const fields = object(item, "named pose", ["id", "name", "full_only", "moods", "faceless", "sample"]);
+    const ref = outfitRef(fields);
+    const full_only = bool(fields.full_only, "full_only");
+    const moods = poseMoods(fields);
+    const input = poseSources[ref.id];
+    if (!named.delete(ref.id) || !input || full_only !== input.full_only || moods.faceless !== input.faceless ||
+        (moods.moods?.length !== input.moods?.length) || moods.moods?.some((face) => !input.moods?.includes(face))) {
+      throw new InvalidInput("named pose disagrees with source");
+    }
+    return { ...ref, full_only, ...moods, ...(fields.sample === undefined ? {} : { sample: sampleHashOf(fields.sample) }) };
+  });
+  if (named.size !== 0) throw new InvalidInput("missing named pose");
+  return {
+    ...(outfit_sample === undefined ? {} : { outfit_sample: sampleHashOf(outfit_sample) }), named_poses: namedPoses,
+    source: { figure: matching(figure, "figure digest", SHA256), outfits: outfitSources, poses: poseSources },
+  };
+}
+
+function photoStatusOf({ outfit, avatar_revision, wardrobe_view }: Record<string, unknown>): HousePhotoStatus | undefined {
+  if (outfit === undefined && avatar_revision === undefined && wardrobe_view === undefined) return;
+  const current = outfit === null ? null : outfitRef(object(outfit, "outfit", ["id", "name"]));
+  if (wardrobe_view === null) {
+    return { outfit: current, avatar_revision: avatar_revision === null ? null : matching(avatar_revision, "avatar revision", GIT_TREE), wardrobe_view };
+  }
+  return { outfit: current, avatar_revision: matching(avatar_revision, "avatar revision", GIT_TREE), wardrobe_view: wardrobeOf(wardrobe_view, current) };
+}
+
+function outfitChangeOf(value: unknown): HouseOutfitChange {
+  const { id, occurred_at, outfit, context } = object(value, "outfit change", ["id", "occurred_at", "outfit", "context"]);
+  const at = matching(occurred_at, "outfit change time", UTC_TIME);
+  const day = at.slice(0, 10);
+  const midnight = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(Date.parse(at)) || !Number.isFinite(midnight.getTime()) || !midnight.toISOString().startsWith(`${day}T`)) {
+    throw new InvalidInput("invalid outfit change time");
+  }
+  return {
+    id: matching(id, "outfit change ID", UUID), occurred_at: at, outfit: outfitRef(object(outfit, "outfit", ["id", "name"])),
+    ...(context === undefined ? {} : { context: matching(context, "outfit context", OUTFIT_CONTEXT) }),
+  };
+}
+
 export function syncOf(value: unknown): SyncInput {
-  const { status, ack, protocol } = object(value, "sync", ["status", "ack", "protocol"]);
+  const { status, ack, protocol, outfit_changes } = object(value, "sync", ["status", "ack", "protocol", "outfit_changes"]);
   if (protocol !== undefined && protocol !== 2 && protocol !== 3) throw new InvalidInput("unsupported sync protocol");
-  const { sleep, mood, sleepiness, activity } = object(status, "status", ["sleep", "mood", "sleepiness", "activity"]);
+  const baseKeys = ["sleep", "mood", "sleepiness", "activity"];
+  const fields = object(status, "status", protocol === 3 ? [...baseKeys, "mood_face", "outfit", "avatar_revision", "wardrobe_view"] : baseKeys);
+  const { sleep, mood, sleepiness, activity, mood_face } = fields;
+  if (protocol !== 3 && outfit_changes !== undefined) throw new InvalidInput("outfit changes require protocol 3");
   if (activity !== undefined && activity !== "idle" && activity !== "thinking" && activity !== "tool") {
     throw new InvalidInput("status.activity must be idle, thinking or tool");
   }
@@ -197,12 +319,14 @@ export function syncOf(value: unknown): SyncInput {
     if (typeof id !== "string" || !UUID.test(id)) throw new InvalidInput("ack must contain event IDs");
     return id;
   });
+  const base = {
+    sleep: sleepOf(sleep), mood: mood === null ? null : string(mood, "status.mood", 1024), sleepiness,
+    ...(activity === undefined ? {} : { activity }),
+  } satisfies HouseAgentStatus;
+  if (protocol !== 3) return { status: base, ack: ids, ...(protocol === undefined ? {} : { protocol }) };
   return {
-    status: {
-      sleep: sleepOf(sleep), mood: mood === null ? null : string(mood, "status.mood", 1024), sleepiness,
-      ...(activity === undefined ? {} : { activity }),
-    },
-    ack: ids,
-    ...(protocol === undefined ? {} : { protocol }),
+    protocol, ack: ids,
+    status: { ...base, ...photoStatusOf(fields), ...(mood_face === undefined ? {} : { mood_face: mood_face === null ? null : expressionOf(mood_face) }) },
+    ...(outfit_changes === undefined ? {} : { outfit_changes: array(outfit_changes, "outfit_changes", 8).map(outfitChangeOf) }),
   };
 }

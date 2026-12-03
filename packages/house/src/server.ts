@@ -1,14 +1,14 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { HOUSE_OWNER_WAKE_HEADER } from "@penelope/contract";
+import { HOUSE_AVATAR_PHOTO_HEADER, HOUSE_OWNER_WAKE_HEADER } from "@penelope/contract";
 import { CALLBACK_PATH } from "@penelope/github-oauth";
 import { GatedAssertion, identify, TokenReview, type SenderCheck } from "@penelope/service-account-auth";
 
 import { ApnsClient, type ApnsSend } from "./apns.ts";
 import type { HouseConfig } from "./config.ts";
 import { Conflict, House, NotFound, type PersonEvent } from "./house.ts";
-import { apnsRegistrationOf, conversationViewOf, InvalidInput, locationOf, messageOf, readOf, replyOf, speechOf, syncOf, wakeTimeOf } from "./input.ts";
+import { apnsRegistrationOf, BodyTooLarge, conversationViewOf, InvalidInput, locationOf, messageOf, readOf, replyOf, sampleBytesOf, sampleHashOf, speechOf, syncOf, wakeTimeOf, wantsOutfit } from "./input.ts";
 import { PeopleLogin } from "./login.ts";
 import { People } from "./people.ts";
 import { Push } from "./push.ts";
@@ -22,11 +22,13 @@ const OWNER_WAKE = /^\/api\/agents\/([^/]+)\/wake$/;
 const OUTING_COMPANION = /^\/api\/outing\/companions\/([^/]+)$/;
 const AGENT_IMAGE = /^\/v1\/agent\/images\/([^/]+)$/;
 const PERSON_IMAGE = /^\/api\/images\/([^/]+)$/;
+const AGENT_SAMPLE = /^\/v1\/agent\/wardrobe\/samples\/([^/]+)$/;
+const PERSON_SAMPLE = /^\/api\/agents\/([^/]+)\/samples\/([a-f0-9]{64})$/;
 const DEVICE_PATH = /^\/api\/app\/devices\/([^/]+)$/;
 const BODY_LIMIT = 32 * 1024;
 const SPEECH_BODY_LIMIT = 54 * 1024 * 1024;
+const SAMPLE_BODY_LIMIT = 1024 * 1024;
 
-class BodyTooLarge extends Error {}
 class WrongMediaType extends Error {}
 
 type Options = { now?: () => number; log?: (line: string) => void; checks?: readonly SenderCheck[]; github?: typeof fetch; apnsSend?: ApnsSend };
@@ -112,7 +114,8 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const reply = path === "/v1/agent/reply" && method === "POST";
     const locate = path === "/v1/agent/locate" && method === "POST";
     const image = method === "GET" ? AGENT_IMAGE.exec(path) : null;
-    if (!view && !leave && !sync && !reply && !locate && !image && !(room && method === "POST")) return send(response, 404, { error: "not found" });
+    const sample = method === "PUT" ? AGENT_SAMPLE.exec(path)?.[1] : undefined;
+    if (!view && !leave && !sync && !reply && !locate && !image && !sample && !(room && method === "POST")) return send(response, 404, { error: "not found" });
 
     const identity = await identify(checks, request.headers);
     if (identity.kind === "unavailable") return send(response, 503, { error: "authentication is unavailable" });
@@ -122,6 +125,11 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     if (view) return send(response, 200, house.view(agent, now()));
     if (locate) return send(response, 200, house.locate(agent, now()));
     if (image) return sendImage(response, house.agentImage(agent, image[1]!, now()));
+    if (sample !== undefined) {
+      house.putSample(agent, sampleHashOf(sample), sampleBytesOf(await readJson(request, SAMPLE_BODY_LIMIT)), now());
+      people.publish();
+      return send(response, 204);
+    }
     if (reply) {
       const message = replyOf(await readJson(request, SPEECH_BODY_LIMIT));
       const { result, event } = house.reply(agent, message, now());
@@ -138,6 +146,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
         wakeAdvertised: request.headers[HOUSE_OWNER_WAKE_HEADER] === "1",
       });
       people.publish(updates);
+      if (update.protocol === 3) response.setHeader(HOUSE_AVATAR_PHOTO_HEADER, "1");
       return send(response, 200, result);
     }
     const roomId = room![1]!;
@@ -193,8 +202,9 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const direct = PERSON_DIRECT.exec(path);
     const outing = PERSON_OUTING.exec(path)?.[1];
     const image = method === "GET" ? PERSON_IMAGE.exec(path) : null;
+    const sample = method === "GET" ? PERSON_SAMPLE.exec(path) : null;
     const locationReads = method === "GET" && path === "/api/location/reads";
-    const read = method === "GET" && (path === "/api/house" || path === "/api/stream" || locationReads || image || room?.[2] === "history" || direct?.[2] === "history" || outing === "history");
+    const read = method === "GET" && (path === "/api/house" || path === "/api/stream" || locationReads || image || sample || room?.[2] === "history" || direct?.[2] === "history" || outing === "history");
     const leave = method === "DELETE" && path === "/api/room";
     const markRead = method === "POST" && ((room ?? direct)?.[2] === "read" || outing === "read");
     const post = method === "POST" && (room?.[2] === "enter" || room?.[2] === "say" || direct?.[2] === "say" || outing === "say");
@@ -290,13 +300,18 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
       if (!bearer && ((site && site !== "same-origin" && site !== "none") || (request.headers.origin && !sameOrigin))) {
         return send(response, 403, { error: "wrong-origin" });
       }
-      people.connect(credential, response);
+      people.connect(credential, response, wantsOutfit(query));
       noteUse();
       return;
     }
-    if (room?.[2] === "history") return success(200, house.history(room[1]!, query.get("before")));
-    if (direct?.[2] === "history") return success(200, house.directHistory(person, direct[1]!, query.get("before"), now()));
-    if (outing === "history") return success(200, house.outingHistory(person, query.get("before")));
+    if (room?.[2] === "history") return success(200, house.history(room[1]!, query.get("before"), wantsOutfit(query)));
+    if (direct?.[2] === "history") return success(200, house.directHistory(person, direct[1]!, query.get("before"), now(), wantsOutfit(query)));
+    if (outing === "history") return success(200, house.outingHistory(person, query.get("before"), wantsOutfit(query)));
+    if (sample) {
+      const copy = house.personSample(person, sample[1]!, sample[2]!, now());
+      noteUse();
+      return sendImage(response, copy);
+    }
     if (image) {
       const copy = house.personImage(person, image[1]!);
       noteUse();
