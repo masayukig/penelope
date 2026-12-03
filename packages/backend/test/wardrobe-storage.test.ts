@@ -5,19 +5,38 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { it, type TestContext } from "node:test";
 
+import { outfits, poses } from "@penelope/avatar/wardrobe-format";
+import { WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX, WARDROBE_POSES_MAX } from "@penelope/contract";
+
 import { Drawer } from "../src/drawer.ts";
 import { close, HttpError, listenTcp } from "../src/http.ts";
 import { Memory } from "../src/memory.ts";
 import { outfitChanges } from "../src/outfit-changes.ts";
 import { Wardrobe } from "../src/wardrobe.ts";
 import { wardrobeSandbox, wardrobeUi } from "../src/wardrobe-api.ts";
-import { legacyWardrobe, outfits } from "../src/wardrobe-format.ts";
+import { legacyWardrobe } from "../src/wardrobe-format.ts";
 import { ask, tempDir } from "./support.ts";
 
 const avatarFixtures = path.resolve(import.meta.dirname, "../../../assets/avatars");
+const shippedAvatars = ["aki", "myao", "natsumi", "penelope", "sayaka"];
+
+it("loads every shipped outfit and pose without dropping entries or disabling the photo view", () => {
+  for (const avatar of shippedAvatars) {
+    const file = `${avatar}/wardrobe.yaml`;
+    const list = outfits(readFileSync(path.join(avatarFixtures, file)));
+    assert.ok(list, file);
+    assert.deepEqual(list.problems, [], file);
+    assert.ok(list.items.length <= WARDROBE_OUTFITS_MAX, file);
+  }
+  const list = poses(readFileSync(path.join(avatarFixtures, "poses.yaml")));
+  assert.ok(list, "poses.yaml");
+  assert.deepEqual(list.problems, [], "poses.yaml");
+  assert.ok(list.items.length <= WARDROBE_POSES_MAX, "poses.yaml");
+  assert.ok(list.items.filter((pose) => pose.named).length <= WARDROBE_NAMED_POSES_MAX, "poses.yaml: named poses");
+});
 
 it("preserves the body, examples and original outfit across the five legacy appearances", () => {
-  for (const tag of ["aki", "myao", "natsumi", "penelope", "sayaka"]) {
+  for (const tag of shippedAvatars) {
     const appearance = readFileSync(path.join(avatarFixtures, tag, "appearance.yaml"), "utf8");
     const original = /^outfit: "(.+)"$/m.exec(appearance)?.[1];
     const tags = original ?? outfits(readFileSync(path.join(avatarFixtures, tag, "wardrobe.yaml")))?.items[0]?.prompt;
@@ -77,11 +96,54 @@ const opaqueWebp = "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAgA0JaACdLoB+AADsAD+
 const opaqueLosslessWebp = "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ/Y/+ByKi/wEA";
 const transparentWebp = "UklGRh4AAABXRUJQVlA4TBIAAAAvAUAAEA8wLDEW8x84JiCi/xE=";
 
+function baseAvatars(t: TestContext, yaml?: string): string {
+  const root = tempDir(t);
+  const avatar = path.join(root, "iris");
+  mkdirSync(avatar);
+  writeFileSync(path.join(avatar, "avatar.json"), "{}");
+  if (yaml !== undefined) writeFileSync(path.join(avatar, "wardrobe.yaml"), yaml);
+  return root;
+}
+
+it("appends the chosen avatar's clothes after the legacy outfit without changing what is worn", async (t) => {
+  const { wardrobe } = await setup(t, { "appearance.yaml": "body: example\noutfit: old suit\n" });
+  const defaults = baseAvatars(t, twoOutfits);
+  await wardrobe.migrate([defaults], "iris");
+  const { wearing, outfits } = wardrobe.list();
+  assert.equal(wearing, "outfit-1");
+  assert.deepEqual(outfits.map(({ id }) => id), ["outfit-1", "coat", "knit"]);
+});
+
+it("skips default outfits that reuse the migrated outfit's ID or tags", async (t) => {
+  const { wardrobe } = await setup(t, { "appearance.yaml": "body: example\noutfit: red coat\n" });
+  const defaults = baseAvatars(t, `${twoOutfits}  - {id: outfit-1, name: Suit, prompt: black suit}\n`);
+  await wardrobe.migrate([defaults], "iris");
+  assert.deepEqual(wardrobe.list().outfits.map(({ id, prompt }) => [id, prompt]), [["outfit-1", "red coat"], ["knit", "white knit"]]);
+});
+
+it("leaves room for the legacy outfit when the default wardrobe is full", async (t) => {
+  const { wardrobe } = await setup(t, { "appearance.yaml": "body: example\noutfit: old suit\n" });
+  const defaults = baseAvatars(t, "wearing: coat-1\noutfits:\n" + Array.from({ length: WARDROBE_OUTFITS_MAX }, (_, i) =>
+    `  - {id: coat-${i + 1}, name: Coat ${i + 1}, prompt: red coat ${i + 1}}\n`).join(""));
+  await wardrobe.migrate([defaults], "iris");
+  assert.equal(wardrobe.list().outfits.length, WARDROBE_OUTFITS_MAX);
+  assert.equal(wardrobe.list().outfits.at(-1)?.id, `coat-${WARDROBE_OUTFITS_MAX - 1}`);
+});
+
+for (const [label, yaml] of [["missing", undefined], ["unreadable", "[not valid YAML"]] as const) {
+  it(`still migrates the original outfit when the chosen avatar's wardrobe is ${label}`, async (t) => {
+    const { wardrobe } = await setup(t, { "appearance.yaml": "body: example\noutfit: old suit\n" });
+    await wardrobe.migrate([baseAvatars(t, yaml)], "iris");
+    assert.deepEqual(wardrobe.list().outfits, [{ id: "outfit-1", name: "outfit-1", prompt: "old suit", sample: false }]);
+  });
+}
+
 it("leaves a confirmed wardrobe in place when it starts alongside obsolete appearance fields", async (t) => {
   const appearance = "body: example\noutfit: old suit\noutfitName: Suit\n";
   const { dir, git, wardrobe } = await setup(t, { "appearance.yaml": appearance, "wardrobe.yaml": twoOutfits });
+  const defaults = baseAvatars(t, "wearing: suit\noutfits:\n  - {id: suit, name: Suit, prompt: black suit}\n");
   const head = git("rev-parse", "HEAD");
-  await wardrobe.migrate([]);
+  await wardrobe.migrate([defaults], "iris");
   assert.equal(git("rev-parse", "HEAD"), head);
   assert.equal(readFileSync(path.join(dir, "avatar/appearance.yaml"), "utf8"), appearance);
   assert.deepEqual(wardrobe.status().outfit, { id: "coat", name: "Red coat" });

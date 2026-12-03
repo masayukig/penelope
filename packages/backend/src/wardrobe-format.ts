@@ -1,5 +1,5 @@
 import { document, fields, name, prompt } from "@penelope/avatar/wardrobe-format";
-import type { Outfit, OutfitRef } from "@penelope/contract";
+import { type Outfit, type OutfitRef, WARDROBE_OUTFITS_MAX, type WardrobeFile } from "@penelope/contract";
 import { isMap, stringify } from "yaml";
 
 export { AVATAR_YAML_MAX, digest, draft, expression, fields, id, name, outfits, poseDigest, poses, prompt, sha, sketch, wearing } from "@penelope/avatar/wardrobe-format";
@@ -12,7 +12,7 @@ export const POSES = "avatar/poses.yaml";
 export function outfitRef({ id, name }: Outfit): OutfitRef { return { id, name }; }
 export function yaml(value: unknown): Buffer { return Buffer.from(stringify(value, { lineWidth: 0 })); }
 
-export function legacyWardrobe(bytes: Buffer): { wardrobe: Buffer; appearance: Buffer } {
+export function legacyWardrobe(bytes: Buffer, defaults: readonly Outfit[] = []): { wardrobe: Buffer; appearance: Buffer } {
   const { doc, source } = document(bytes);
   const data = fields(doc.toJS({ maxAliasCount: 0 }));
   if (!data || !isMap(doc.contents) || doc.contents.flow) throw new Error("invalid legacy appearance");
@@ -35,5 +35,9 @@ export function legacyWardrobe(bytes: Buffer): { wardrobe: Buffer; appearance: B
   }
   let appearance = source;
   for (const [start, end] of remove.reverse()) appearance = appearance.slice(0, start) + appearance.slice(end);
-  return { wardrobe: yaml({ wearing: legacy?.id ?? null, outfits: legacy ? [legacy] : [] }), appearance: Buffer.from(appearance) };
+  const wardrobe: WardrobeFile = { wearing: legacy?.id ?? null, outfits: [] };
+  if (legacy) {
+    wardrobe.outfits.push(legacy, ...defaults.filter(({ id, prompt }) => id !== legacy.id && prompt !== legacy.prompt).slice(0, WARDROBE_OUTFITS_MAX - 1));
+  }
+  return { wardrobe: yaml(wardrobe), appearance: Buffer.from(appearance) };
 }

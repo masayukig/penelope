@@ -58,7 +58,7 @@ export async function startBackend(
   const agent = avatar.settings();
   const { ownerEmail, ownerName } = config.memoryView ?? {};
   const wardrobe = new Wardrobe(memory, config.memoryDir, ownerEmail ? { email: ownerEmail, name: ownerName ?? "Owner" } : undefined, log);
-  await wardrobe.migrate(config.avatar.from);
+  await wardrobe.migrate(config.avatar.from, config.avatar.chosen);
   await wardrobe.refresh();
   const db = openDatabase(config.databasePath);
   const memoryView = new MemoryView(config.memoryDir, db, { ...config.memoryView, now, timeZone: config.timeZone, backendEmail: config.gitAuthor.email });
