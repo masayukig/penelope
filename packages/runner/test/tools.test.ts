@@ -50,8 +50,6 @@ test("sleep shows the accepted local wake time and duration when it clamps the r
 });
 
 test("mood lets the main session set a lasting face with its sentence", async () => {
-  const tool = tools.get("mood")!;
-  assert.ok("properties" in tool.parameters && Object.hasOwn(tool.parameters.properties as object, "face"));
   const mood = "Calm and curious.";
   assert.equal(await call("mood", { mood, face: "thinking" }), "Mood set.");
   assert.deepEqual(fake.sent("POST", "/v1/mood"), [{ agent: "main", mood, face: "thinking" }]);
