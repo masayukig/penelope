@@ -6,6 +6,7 @@ import {
   type Sampled, type WardrobeResponse, WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX, WARDROBE_POSES_MAX, WARDROBE_SAMPLE_MAX_BYTES,
 } from "@penelope/contract";
 
+import { findAvatarSource } from "./avatar.ts";
 import { HttpError } from "./http.ts";
 import { MemoryGit, type TreeEntry } from "./memory-git.ts";
 import { type Author, type Memory, MemoryPathConflict } from "./memory.ts";
@@ -51,7 +52,7 @@ export class Wardrobe {
     this.git = new MemoryGit(dir);
   }
 
-  async migrate(defaults: readonly string[]): Promise<void> {
+  async migrate(defaults: readonly string[], chosen?: string): Promise<void> {
     const head = await this.git.head();
     if (!head || !(await this.git.tree(head, [APPEARANCE])).has(APPEARANCE)) return;
     // Poses can be installed even if a hand edit prevents migrating the outfit.
@@ -65,7 +66,9 @@ export class Wardrobe {
           if (migration === "outfits") {
             const original = await this.blob(entries.get(APPEARANCE), AVATAR_YAML_MAX);
             if (!original) throw new Error("appearance too large");
-            const converted = legacyWardrobe(original);
+            const source = chosen === undefined ? undefined : findAvatarSource(chosen, defaults);
+            const base = source === undefined ? undefined : await readFile(path.join(source, "wardrobe.yaml")).catch(() => undefined);
+            const converted = legacyWardrobe(original, base && outfits(base)?.items);
             return { result: undefined, edits: [
               write(WARDROBE, converted.wardrobe),
               ...(!converted.appearance.equals(original) ? [write(APPEARANCE, converted.appearance)] : []),
