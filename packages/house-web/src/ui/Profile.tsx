@@ -1,7 +1,7 @@
 import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { useLayerDismissal } from "@astryxdesign/core/Layer";
-import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { isAsleep, ResidentAvatar, ResidentDetails, ResidentLinks, type Shown, StateLine } from "./residents.tsx";
 import { activityLabel, words } from "./words.ts";
@@ -50,6 +50,7 @@ export function Profile({ resident, room, wide, phone, self, location, wake, awa
   const asleep = isAsleep(resident);
   const expression = resident.kind === "agent" ? (asleep ? "sleepy" : resident.expression) : undefined;
   const status = resident.kind === "agent" ? resident.status : undefined;
+  const outfit = resident.kind === "agent" ? resident.outfit : undefined;
   const activity = status?.sleep.state === "awake" ? activityLabel(status.activity) : undefined;
   const label = words.profile(resident.name);
   const content = (
@@ -68,7 +69,22 @@ export function Profile({ resident, room, wide, phone, self, location, wake, awa
         {resident.kind === "agent" ? (
           <>
             {activity ? <p className="profile-activity">{activity}</p> : null}
-            <ResidentDetails resident={resident} />
+            <ResidentDetails resident={resident} showMoodFace />
+            {outfit ? (
+              <section className="profile-outfit" aria-label={words.currentOutfit}>
+                {outfit.sample ? (
+                  <OutfitSample
+                    key={`${resident.id}/${outfit.sample}`}
+                    src={`/api/agents/${encodeURIComponent(resident.id)}/samples/${encodeURIComponent(outfit.sample)}`}
+                    name={outfit.name}
+                  />
+                ) : null}
+                <div>
+                  <h3>{words.currentOutfit}</h3>
+                  <p>{outfit.name}</p>
+                </div>
+              </section>
+            ) : null}
             {wake}
             <p className="profile-location">{room === undefined ? words.away : words.inRoom(room)}</p>
             <ResidentLinks resident={resident} profile onDirect={onDirect} directUnread={directUnread} />
@@ -93,4 +109,9 @@ export function Profile({ resident, room, wide, phone, self, location, wake, awa
       {content}
     </dialog>
   );
+}
+
+function OutfitSample({ src, name }: { src: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? null : <img src={src} alt={words.outfitSample(name)} width={92} height={132} onError={() => setFailed(true)} />;
 }

@@ -109,6 +109,7 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
   const config = parseConfig({
     name: "Example house",
     database: ":memory:",
+    stock: { dir: path.join(scratch, "stock") },
     listen: { host: "127.0.0.1", port: 0 },
     rooms: ROOMS,
     agents: AGENTS.map(({ id, name }) => ({
