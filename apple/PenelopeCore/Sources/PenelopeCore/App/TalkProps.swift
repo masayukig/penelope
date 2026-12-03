@@ -88,6 +88,7 @@ public struct ComposerProps: Equatable, Sendable {
     public var imageNotices: [String]
     public var imageSelectionLimit: Int
     public var canAttachImages: Bool
+    public var camera: ActionProps
     public var sendProgress: String?
     public var showsSendWhenCollapsed: Bool
     public var send: ActionProps
@@ -230,6 +231,7 @@ extension AppProps {
             switch row.kind {
             case .enter: move = "\(who.name) が入りました"
             case .leave: move = ref == .outing ? "\(who.name) が同行を終えました" : "\(who.name) が出ました"
+            case .outfit: move = row.outfit.map { "\(who.name)が『\($0.name)』に着替えました" }
             case .join: move = "\(who.name) が合流しました"
             case .returned: move = "\(who.name) が家に帰りました"
             case .speech: move = nil
@@ -241,7 +243,7 @@ extension AppProps {
             return TalkRowProps(id: row.id, day: dayHeading, time: wakeTime(row.occurredAt, calendar: calendar) ?? "",
                 speaker: who.name, initial: String(who.name.prefix(1)), avatar: avatarURL.map { media(.avatar($0), state: state) },
                 own: who.ref == home.you.ref,
-                openProfile: row.kind == .speech ? speaker.flatMap { profileAction($0, in: home) } : nil,
+                openProfile: row.kind == .speech || row.kind == .outfit ? speaker.flatMap { profileAction($0, in: home) } : nil,
                 movement: move, text: row.text ?? "", addresses: (row.to ?? []).map { "@\(names[$0] ?? $0)" }, delivery: delivery,
                 images: (row.images ?? []).map { image($0, state: state) })
         }
@@ -290,6 +292,7 @@ extension AppProps {
                     remove: ActionProps(label: "\(image.original.name) を外す", event: .removeDraftImage(ref, image.id)))
             }, imageSizes: imageSizes, imageNotices: imageNotices(log), imageSelectionLimit: max(1, imageSlots),
             canAttachImages: enabled && log.importingImages == nil && imageSlots > 0,
+            camera: .init(label: "カメラ", event: .camera(.open(ref, resident: nil))),
             sendProgress: sendProgress, showsSendWhenCollapsed: !log.draft.text.isEmpty || !log.draft.images.isEmpty,
             send: ActionProps(label: "送る", event: .sendMessage(ref),
                 enabled: enabled && log.sending == nil && log.importingImages == nil && !log.draft.textForSending.isEmpty)) : nil

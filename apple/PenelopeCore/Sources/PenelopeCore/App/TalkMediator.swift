@@ -17,7 +17,11 @@ struct TalkMediator {
                 state.talk.logs[ref]?.submittedRead = nil
                 state.talk.logs[ref]?.failedRead = nil
             }
-            state.talk.media = state.talk.media.filter { if case .bytes = $0.value { return true }; return false }
+            state.talk.media = state.talk.media.filter { key, value in
+                if case .sample = key { return false }
+                if case .bytes = value { return true }
+                return false
+            }
         }
         switch event {
         case .conversationOpened(let ref):
@@ -445,7 +449,8 @@ struct TalkMediator {
             case .failed(409, "not-away"): state.talk.companionChanges[id] = .failed(.notAway)
             default: state.talk.companionChanges[id] = .failed(.other)
             }
-        case .view, .say, .locationReads, .locationPresence, .wake: break
+        case .view, .say, .locationReads, .locationPresence, .wake, .cameraView, .cameraImage,
+            .cameraShot, .cameraDiscard, .cameraRetry: break
         }
     }
 

@@ -56,4 +56,17 @@ public enum AppEffect: Equatable, Sendable {
     case setPushBadge(Int)
     /// Returns houseForgotten.
     case forgetHouse(URL)
+    /// Returns camera.hardware for an open view.
+    case cameraHardware(UUID?, facing: CameraFacing = .back)
+    /// Returns camera.viewReply with the monotonic time when the request started.
+    case updateCameraView(URL, Int, String, CameraViewRequest)
+    /// Returns camera.image for this view and connection generation.
+    case fetchCameraImage(URL, UUID, Int, String)
+    /// Returns camera.saved for this capture.
+    case takeCameraPhoto(CameraCapture)
+    case storeCameraShots([CameraShotNotice])
+    /// Returns camera.shotReply for this connection generation and notice ID.
+    case submitCameraShot(CameraShotNotice, generation: Int)
+    /// Returns camera.tick for an open view or a pending upload.
+    case cameraTick(after: TimeInterval)
 }

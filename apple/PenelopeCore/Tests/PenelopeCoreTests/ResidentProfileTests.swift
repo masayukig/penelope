@@ -24,6 +24,16 @@ struct ResidentProfileTests {
         #expect(profile.location == "居間にいる")
     }
 
+    @Test func currentOutfitIsShownEvenWithoutASample() throws {
+        let dressed = """
+            {"id":"sky","name":"そら","kind":"agent","connected":true,
+             "outfit":{"id":"knit","name":"白いニット","changed_at":"2030-01-01T07:15:00Z"},
+             "status":{"sleep":{"state":"awake"}}}
+            """
+        let state = try openRoomFace(boot(snapshot(occupant: dressed)))
+        #expect(props(state).profile?.outfit?.name == "白いニット")
+    }
+
     @Test func speechFaceKeepsItsOwnExpressionButOpensTheCurrentPortrait() throws {
         var state = boot(try snapshot(occupant: sky))
         state = AppMediator.reduce(state, .conversationOpened(room)).0
