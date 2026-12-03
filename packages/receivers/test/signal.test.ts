@@ -13,7 +13,11 @@ import { SettingsError, type ConnectionEvent } from "../src/plugin.ts";
 import { eventOf, fold, signal, signalPlugin, type Audience } from "../src/plugins/signal.ts";
 
 // The parts of ConnectionIO the Signal plugin does not use.
-const UNUSED_IO = { readStatus: async () => undefined, setHeartbeatNote: async () => true, clearHeartbeatNote: async () => true };
+const UNUSED_IO = {
+  readStatus: async () => undefined, setHeartbeatNote: async () => true, clearHeartbeatNote: async () => true,
+  readPhotoStatus: async () => undefined, readOutfitChanges: async () => undefined, readWardrobeSample: async () => undefined,
+  wakeByOwner: async () => "retry" as const,
+};
 
 const OWNER = "+15550000001";
 const AGENT = "+15550000002";
