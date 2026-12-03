@@ -1,11 +1,15 @@
 import {
-  HOUSE_EXPRESSIONS, HOUSE_OPTIONAL_EVENTS, HOUSE_REPLY_TEXT_MAX, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX,
+  FRAMINGS, HOUSE_CAMERA_SHOT_MAX, HOUSE_EXPRESSIONS, HOUSE_OPTIONAL_EVENTS, HOUSE_REPLY_TEXT_MAX, HOUSE_STANDING_IMAGE_MAX_BYTES,
+  REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX,
   WARDROBE_ID, WARDROBE_NAME_MAX, WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX, WARDROBE_POSES_MAX, WARDROBE_SAMPLE_MAX_BYTES,
   type HouseAgentStatus, type HouseApnsRegistrationRequest, type HouseAppTokenRequest, type HouseConversationViewRequest, type HouseExpression, type HouseImage,
-  type HouseLocationUpload, type HouseOutfitChange, type HousePhotoStatus, type HouseReadRequest, type HouseSync, type HouseWardrobeView, type OutfitRef, type PoseMoods,
+  type Framed, type Framing, type HouseCameraShot, type HouseCameraViewRequest, type HouseLocationUpload, type HouseOutfitChange,
+  type HousePhotoStatus, type HouseReadRequest, type HouseStockLabel, type HouseStockProgress, type HouseStockTarget, type HouseSync,
+  type HouseWardrobeView, type OutfitRef, type PoseMoods,
 } from "@penelope/contract";
 
 import { publicKeyOf } from "./apns.ts";
+import { standingWebp } from "./standing-webp.ts";
 
 export type ImageInput = Pick<HouseImage, "name" | "mime_type"> & { data: Buffer };
 export type MessageInput = { text: string; expression?: HouseExpression; images: ImageInput[] };
@@ -13,6 +17,8 @@ export type SpeechInput = MessageInput & { to: string[] };
 export type ReplyInput = MessageInput & { to: unknown };
 export type SyncInput = HouseSync & { ack: string[] };
 export type LocationInput = Omit<HouseLocationUpload, "measured_at"> & { measured_ms: number };
+type StandingImageInput = { bytes: Buffer; width: number; height: number };
+export type StockUpload = HouseStockLabel & Framed<StandingImageInput> & { replaces?: string };
 
 export const PENDING_LIMIT = 50;
 
@@ -46,7 +52,8 @@ export function array(value: unknown, label: string, max = Infinity): unknown[] 
 }
 
 const ID = /^[a-z0-9_-][a-z0-9._-]{0,63}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/;
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?![\s\S])/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 export function residentId(value: unknown, label: string): string {
@@ -200,6 +207,103 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?
 function matching(value: unknown, label: string, pattern: RegExp): string {
   if (typeof value !== "string" || !pattern.test(value)) throw new InvalidInput(`invalid ${label}`);
   return value;
+}
+
+export function pictureIdOf(value: unknown): string {
+  return matching(value, "picture ID", UUID_V7);
+}
+
+export function cameraViewOf(value: unknown): HouseCameraViewRequest {
+  const { conversation: raw, view_id, waiting } = object(value, "camera view", ["conversation", "view_id", "waiting"]);
+  const conversation = conversationViewOf({ conversation: raw });
+  if (conversation === null) {
+    if (view_id !== undefined || waiting !== undefined) throw new InvalidInput("invalid camera close");
+    return { conversation };
+  }
+  return {
+    conversation, view_id: matching(view_id, "view ID", UUID),
+    waiting: waiting === undefined ? [] : array(waiting, "waiting poses", WARDROBE_NAMED_POSES_MAX).map((item) => {
+      const { agent_id, pose_id } = object(item, "waiting pose", ["agent_id", "pose_id"]);
+      return { agent_id: residentId(agent_id, "agent ID"), pose_id: matching(pose_id, "pose ID", WARDROBE_ID) };
+    }),
+  };
+}
+
+export function cameraShotOf(value: unknown): HouseCameraShot {
+  const { pictures } = object(value, "camera shot", ["pictures"]);
+  const refs = array(pictures, "pictures", HOUSE_CAMERA_SHOT_MAX).map((item) => {
+    const { agent_id, picture_id } = object(item, "shot picture", ["agent_id", "picture_id"]);
+    return { agent_id: residentId(agent_id, "agent ID"), picture_id: pictureIdOf(picture_id) };
+  });
+  if (!refs.length) throw new InvalidInput("a shot must contain a picture");
+  return { pictures: refs };
+}
+
+export function framingOf(query: URLSearchParams): Framing {
+  const values = query.getAll("framing");
+  const framing = FRAMINGS.find((frame) => frame === values[0]);
+  if (values.length !== 1 || framing === undefined) throw new InvalidInput("invalid framing");
+  return framing;
+}
+
+function standingImageOf(value: unknown): StandingImageInput {
+  if (typeof value !== "string" || value.length > Math.ceil(HOUSE_STANDING_IMAGE_MAX_BYTES / 3) * 4 || value.length % 4 !== 0 || !BASE64.test(value)) {
+    throw new InvalidInput("invalid standing-image base64 or size");
+  }
+  const bytes = Buffer.from(value, "base64");
+  const dimensions = standingWebp(bytes);
+  if (!dimensions || bytes.toString("base64") !== value) throw new InvalidInput("standing image must be a transparent WebP within the size limits");
+  return { ...dimensions, bytes };
+}
+
+export function stockUploadOf(value: unknown): StockUpload {
+  const { outfit_id, pose, face, slot, source, replaces, full_only, images } = object(value, "picture", [
+    "outfit_id", "pose", "face", "slot", "source", "replaces", "full_only", "images",
+  ]);
+  if (slot !== "pool" && slot !== "named") throw new InvalidInput("invalid slot");
+  const { figure, outfit, pose: poseDigest, face: sourceFace } = object(source, "source", ["figure", "outfit", "pose", "face"]);
+  const label: HouseStockLabel = {
+    outfit_id: matching(outfit_id, "outfit ID", WARDROBE_ID), pose: outfitRef(object(pose, "pose", ["id", "name"])),
+    face: face === null ? null : expressionOf(face), slot,
+    source: { figure: matching(figure, "figure digest", SHA256), outfit: matching(outfit, "outfit digest", SHA256),
+      pose: matching(poseDigest, "pose digest", SHA256), face: sourceFace === null ? null : expressionOf(sourceFace) },
+  };
+  const replacement = replaces === undefined ? {} : { replaces: pictureIdOf(replaces) };
+  const fullOnly = bool(full_only, "full_only");
+  const { full, knee, bust } = object(images, "images", fullOnly ? ["full"] : FRAMINGS);
+  const fullImage = standingImageOf(full);
+  return fullOnly ? { ...label, ...replacement, full_only: true, images: { full: fullImage } }
+    : { ...label, ...replacement, full_only: false, images: { full: fullImage, knee: standingImageOf(knee), bust: standingImageOf(bust) } };
+}
+
+function stockTargetOf(value: unknown): HouseStockTarget {
+  const { slot, face, pose_id } = object(value, "progress target", ["slot", "face", "pose_id"]);
+  if (slot === "pool" && pose_id === undefined) return { slot, face: expressionOf(face) };
+  if (slot === "named" && face === undefined) return { slot, pose_id: matching(pose_id, "pose ID", WARDROBE_ID) };
+  throw new InvalidInput("invalid progress target");
+}
+
+export function stockProgressOf(value: unknown): HouseStockProgress {
+  const { state, items } = object(value, "progress", ["state", "items"]);
+  if (state !== "idle" && state !== "working" && state !== "unavailable") throw new InvalidInput("invalid progress state");
+  return { state, items: array(items, "progress items", 64).map((item) => {
+    const { state, target, eta_seconds } = object(item, "progress item", ["state", "target", "eta_seconds"]);
+    if (state !== "queued" && state !== "drawing" && state !== "failed") throw new InvalidInput("invalid progress item state");
+    if (eta_seconds !== undefined && (typeof eta_seconds !== "number" || !Number.isSafeInteger(eta_seconds) || eta_seconds < 0)) {
+      throw new InvalidInput("invalid progress ETA");
+    }
+    return { state, target: stockTargetOf(target), ...(eta_seconds === undefined ? {} : { eta_seconds }) };
+  }) };
+}
+
+export function stockWaitOf(query: URLSearchParams): { after: number | undefined; waitMs: number } {
+  const unsigned = (key: string) => {
+    const value = query.get(key);
+    if (value === null) return;
+    if (!/^[0-9]+(?![\s\S])/.test(value) || !Number.isSafeInteger(Number(value))) throw new InvalidInput(`invalid ${key}`);
+    return Number(value);
+  };
+  return { after: unsigned("after"), waitMs: Math.min(unsigned("wait") ?? 25, 25) * 1000 };
 }
 
 export function sampleHashOf(value: unknown): string {
