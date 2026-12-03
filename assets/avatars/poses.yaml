@@ -1,0 +1,18 @@
+poses:
+  - id: standing
+    name: まっすぐ立つ
+    prompt: "standing, facing viewer, looking at viewer, arms at sides,"
+  - id: wave
+    name: 手を振る
+    prompt: "standing, facing viewer, looking at viewer, waving, one hand raised,"
+  - id: hands-behind-back
+    name: 手を後ろに組む
+    prompt: "standing, facing viewer, looking at viewer, hands behind back,"
+  - id: hands-on-hips
+    name: 腰に手を当てる
+    prompt: "standing, facing viewer, looking at viewer, hands on hips,"
+  - id: peace
+    name: ピースサイン
+    prompt: "standing, facing viewer, looking at viewer, peace sign, v, hand beside face,"
+    moods: [happy, laughing]
+    named: true
