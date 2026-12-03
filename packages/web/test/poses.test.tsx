@@ -62,6 +62,59 @@ test("editing drawing tags while a trial status is in flight prevents its use as
   assert.deepEqual(saved, { name: "手を振る", prompt: "waving, side view", full_only: false, shape: "portrait", named: false });
 });
 
+test("stale trials refresh the current outfit and a retry shows the outfit it actually uses", async (t) => {
+  t.after(cleanup);
+  const jacket = { id: "jacket", name: "ジャケット" };
+  const dress = { id: "dress", name: "ワンピース" };
+  let current = outfit;
+  const api = createApi(async (url) => {
+    if (url === "/api/poses") return Response.json({ ...poses, outfit: current });
+    if (url === "/api/poses/trials") return Response.json({ ...queued, outfit: current }, { status: 202 });
+    assert.equal(url, "/api/poses/trials/one");
+    current = jacket;
+    return Response.json({ ...queued, state: "stale" });
+  });
+  render(<Poses api={api} onUnauthorized={() => assert.fail("Unexpected 401")} />);
+  fireEvent.change(await screen.findByLabelText("タグ"), { target: { value: "waving" } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "試し描き" })); });
+  await act(async () => { t.mock.timers.tick(2000); });
+  const afterStale = screen.queryByText("いまの服「ジャケット」で試し描きします。")?.textContent;
+  current = dress;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "もう一度描く" })); });
+  assert.equal(screen.getByText("順番待ち · ワンピース").textContent, "順番待ち · ワンピース");
+  assert.equal(screen.queryByText("いまの服「ワンピース」で試し描きします。")?.textContent, "いまの服「ワンピース」で試し描きします。");
+  assert.equal(afterStale, "いまの服「ジャケット」で試し描きします。");
+});
+
+test("a trial image that fails to display is not offered or saved as the sample", async (t) => {
+  t.after(cleanup);
+  let saved: unknown;
+  const api = createApi(async (url, init) => {
+    if (url === "/api/poses" && init?.method === "POST") {
+      saved = JSON.parse(String(init.body));
+      return Response.json({ id: "pose", name: "手を振る", prompt: "waving", by: "owner", full_only: false, named: false, shape: "portrait", sample: false }, { status: 201 });
+    }
+    if (url === "/api/poses") return Response.json(poses);
+    if (url === "/api/poses/trials") return Response.json(queued, { status: 202 });
+    if (url === "/api/poses/trials/one/full") return new Response("invalid image", { headers: { "content-type": "image/webp" } });
+    assert.equal(url, "/api/poses/trials/one");
+    return Response.json({ ...done, full_only: false });
+  });
+  render(<Poses api={api} onUnauthorized={() => assert.fail("Unexpected 401")} />);
+  fireEvent.change(await screen.findByLabelText("タグ"), { target: { value: "waving" } });
+  fireEvent.change(screen.getByLabelText("名前"), { target: { value: "手を振る" } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "試し描き" })); });
+  await act(async () => { t.mock.timers.tick(2000); });
+  fireEvent.error(screen.getByRole("img", { name: "試し描き・全身" }));
+  screen.getByText("試し描きの画像を表示できませんでした。");
+  const offeredSample = screen.queryByText("この絵がポーズの見本になります。")?.textContent;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "ポーズを足す" })); });
+  assert.deepEqual(saved, { name: "手を振る", prompt: "waving", full_only: false, shape: "portrait", named: false });
+  assert.equal(offeredSample, undefined);
+});
+
 test("a trial that expires before save is dropped without losing the draft or saving without consent", async (t) => {
   t.after(cleanup);
   const saves: unknown[] = [];
@@ -86,6 +139,7 @@ test("a trial that expires before save is dropped without losing the draft or sa
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "試し描き" })); });
   await act(async () => { t.mock.timers.tick(2000); });
+  fireEvent.load(screen.getByRole("img", { name: "試し描き・全身" }));
   fireEvent.change(name, { target: { value: "駆けていく後ろ姿" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "ポーズを足す" })); });
   assert.match(screen.getByRole("alert").textContent ?? "", /試し描きの期限が切れたか/);
