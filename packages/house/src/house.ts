@@ -1073,7 +1073,10 @@ export class House {
 
   private outfitContext(agent: Agent, now: number): string | undefined {
     const current = this.outfitContexts.get(agent.subject);
-    if (current && current.until > now) return current.token;
+    if (current && current.until > now) {
+      current.until = now + DAY_MS;
+      return current.token;
+    }
     const room = this.roomOf(agent);
     const pair = this.directByAgent.get(agent.actor.id);
     const destination = room !== undefined ? { room: this.room(room) }

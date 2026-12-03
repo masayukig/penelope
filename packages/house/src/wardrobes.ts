@@ -55,8 +55,11 @@ export class Wardrobes {
 
   replace(subject: string, status: HousePhotoStatus | undefined, now: number): { references: string[]; removed: string[] } {
     const view = status?.wardrobe_view;
-    if (!view) this.db.prepare("DELETE FROM agent_wardrobes WHERE subject = ?").run(subject);
-    else this.db.prepare(`
+    if (!view) {
+      this.db.prepare("DELETE FROM agent_wardrobes WHERE subject = ?").run(subject);
+      return { references: [], removed: [] };
+    }
+    this.db.prepare(`
       INSERT INTO agent_wardrobes (subject, outfit_id, outfit_sample, named_poses, avatar_revision, source, updated_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (subject) DO UPDATE SET outfit_id = excluded.outfit_id, outfit_sample = excluded.outfit_sample,
@@ -66,7 +69,7 @@ export class Wardrobes {
         OR agent_wardrobes.source != excluded.source
     `).run(subject, status.outfit?.id ?? null, view.outfit_sample ?? null, JSON.stringify(view.named_poses),
       status.avatar_revision, JSON.stringify(view.source), now);
-    const references = view ? samples(view) : [];
+    const references = samples(view);
     const remove = this.db.prepare("DELETE FROM wardrobe_samples WHERE subject = ? AND sha256 = ?");
     const removed: string[] = [];
     for (const hash of this.hashes(subject)) {
@@ -126,6 +129,10 @@ export class Wardrobes {
   }
 
   reconcile(owned: ReadonlySet<string>): void {
+    const removeView = this.db.prepare("DELETE FROM agent_wardrobes WHERE subject = ?");
+    for (const { subject } of this.db.prepare("SELECT subject FROM agent_wardrobes").all() as { subject: string }[]) {
+      if (!owned.has(subject)) removeView.run(subject);
+    }
     const rows = this.db.prepare("SELECT subject, sha256 FROM wardrobe_samples").all() as SampleRow[];
     const remove = this.db.prepare("DELETE FROM wardrobe_samples WHERE subject = ? AND sha256 = ?");
     const kept = new Set<string>();
