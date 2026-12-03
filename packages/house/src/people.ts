@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 
-import type { HouseConversationViewRequest, HousePersonFloor, HousePersonView, HouseStreamEvents } from "@penelope/contract";
+import type { HouseConversationViewRequest, HousePersonFloor, HousePersonView, HouseStreamEventsWithOutfit } from "@penelope/contract";
 
 import type { Person } from "./config.ts";
-import { Conflict, House, type PersonEvent, type PersonCredential } from "./house.ts";
+import { Conflict, House, type PersonStreamEvent, type PersonCredential } from "./house.ts";
 
 const KEEPALIVE_MS = 25_000;
 const VIEW_LEASE_MS = 30_000;
@@ -15,6 +15,7 @@ type Stream = {
   credential: PersonCredential;
   response: ServerResponse;
   snapshot: string;
+  outfit: boolean;
   view?: { stream: string; until: number };
 };
 
@@ -61,10 +62,10 @@ export class People {
     };
   }
 
-  connect(credential: PersonCredential, response: ServerResponse): void {
+  connect(credential: PersonCredential, response: ServerResponse, outfit: boolean): void {
     if (this.closed) throw new Conflict("house is closing");
     const connection = randomUUID();
-    const stream = { credential, response, snapshot: "" };
+    const stream = { credential, response, snapshot: "", outfit };
     this.streams.set(connection, stream);
     response.once("close", () => this.background(() => this.disconnect(connection)));
     response.writeHead(200, {
@@ -113,13 +114,14 @@ export class People {
     this.publish();
   }
 
-  publish(events: PersonEvent[] = []): void {
+  publish(events: PersonStreamEvent[] = []): void {
     if (this.streams.size === 0) return;
     const floor = this.floor();
     for (const stream of this.streams.values()) {
       if (!this.active(stream)) continue;
       const { person } = stream.credential;
       for (const event of events) {
+        if (event.kind === "outfit" && !stream.outfit) continue;
         if ("room" in event) this.send(stream, "room", event);
         else if ("dm" in event && event.dm.owner_id === person.actor.id) this.send(stream, "dm", event);
         else if ("outing" in event && event.outing.owner_id === person.actor.id) this.send(stream, "outing", event);
@@ -169,7 +171,7 @@ export class People {
     }
   }
 
-  private send<K extends keyof HouseStreamEvents>(stream: Stream, kind: K, data: HouseStreamEvents[K]): void {
+  private send<K extends keyof HouseStreamEventsWithOutfit>(stream: Stream, kind: K, data: HouseStreamEventsWithOutfit[K]): void {
     this.write(stream, `event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
