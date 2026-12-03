@@ -116,7 +116,12 @@ export function legacyWardrobe(bytes: Buffer): { wardrobe: Buffer; appearance: B
   const data = fields(doc.toJS({ maxAliasCount: 0 }));
   if (!data || !isMap(doc.contents) || doc.contents.flow) throw new Error("invalid legacy appearance");
   const { outfit, outfitName = "outfit-1" } = data;
-  if (outfit !== undefined && (typeof outfit !== "string" || !name(outfitName))) throw new Error("invalid legacy outfit");
+  let legacy: Outfit | undefined;
+  if (outfit !== undefined) {
+    const tags = typeof outfit === "string" ? outfit.split("\n").map((line) => line.trim()).filter(Boolean).join(" ") : undefined;
+    if (!prompt(tags) || !name(outfitName)) throw new Error("invalid legacy outfit");
+    legacy = { id: "outfit-1", name: outfitName, prompt: tags };
+  }
   const remove: [number, number][] = [];
   for (const { key, value } of doc.contents.items) {
     if (!("value" in (key ?? {})) || !["outfit", "outfitName"].includes((key as { value: string }).value)) continue;
@@ -129,5 +134,5 @@ export function legacyWardrobe(bytes: Buffer): { wardrobe: Buffer; appearance: B
   }
   let appearance = source;
   for (const [start, end] of remove.reverse()) appearance = appearance.slice(0, start) + appearance.slice(end);
-  return { wardrobe: yaml(outfit === undefined ? { wearing: null, outfits: [] } : { wearing: "outfit-1", outfits: [{ id: "outfit-1", name: outfitName, prompt: outfit.replace(/\s*\r?\n\s*/g, " ").trim() }] }), appearance: Buffer.from(appearance) };
+  return { wardrobe: yaml({ wearing: legacy?.id ?? null, outfits: legacy ? [legacy] : [] }), appearance: Buffer.from(appearance) };
 }

@@ -130,6 +130,7 @@ export class Drawer {
         this.changed();
         throw new HttpError(409, "stale-source");
       }
+      if (status === trial.view.state) return;
       trial.view = { ...base, state: status };
     } else throw new HttpError(400, "invalid-request");
     this.changed();

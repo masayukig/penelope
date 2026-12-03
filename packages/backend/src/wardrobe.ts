@@ -21,6 +21,7 @@ type Snapshot = {
   hasWardrobe: boolean;
   status: HousePhotoStatus;
   list: WardrobeResponse;
+  sampleFiles: Map<string, TreeEntry>;
   samples: Map<string, Buffer>;
 };
 type Edit = { file: string; replacement: { bytes: Buffer; executable: boolean } | null };
@@ -29,7 +30,8 @@ type Source = { figure: string; outfit: string; outfitId: string };
 
 const emptyList = (): WardrobeResponse => ({ wearing: null, outfits: [], poses: [] });
 const empty = (head: string | null, avatar_revision: string | null): Snapshot => ({
-  head, hasWardrobe: false, status: { avatar_revision, outfit: null, wardrobe_view: null }, list: emptyList(), samples: new Map(),
+  head, hasWardrobe: false, status: { avatar_revision, outfit: null, wardrobe_view: null }, list: emptyList(),
+  sampleFiles: new Map(), samples: new Map(),
 });
 const samplePath = (kind: Kind, id: string) => `avatar/${kind === "outfits" ? "wardrobe" : "poses"}/${id}.webp`;
 const write = (file: string, bytes: Buffer): Edit => ({ file, replacement: { bytes, executable: false } });
@@ -114,7 +116,22 @@ export class Wardrobe {
     const wardrobe = outfitBytes && outfits(outfitBytes);
     const current = wearing(wardrobe);
     const poseList = poseBytes && poses(poseBytes);
-    const hasSample = (kind: Kind, id: string) => (entries.get(samplePath(kind, id))?.bytes ?? Infinity) <= WARDROBE_SAMPLE_MAX_BYTES;
+    const files = [
+      ...(wardrobe?.items.map(({ id }) => samplePath("outfits", id)) ?? []),
+      ...(poseList?.items.map(({ id }) => samplePath("poses", id)) ?? []),
+    ].flatMap((file) => {
+      const entry = entries.get(file);
+      return entry && entry.bytes <= WARDROBE_SAMPLE_MAX_BYTES ? [[file, entry] as const] : [];
+    });
+    for (let i = 0; i < files.length; i += 8) {
+      const batch = files.slice(i, i + 8);
+      const blobs = await this.git.blobs(batch.map(([, entry]) => entry));
+      for (const [file, entry] of batch) {
+        const bytes = blobs.get(entry.id);
+        if (bytes && sampleWebp(bytes)) state.sampleFiles.set(file, entry);
+      }
+    }
+    const hasSample = (kind: Kind, id: string) => state.sampleFiles.has(samplePath(kind, id));
     state.hasWardrobe = entries.has(WARDROBE);
     state.list = {
       wearing: current?.id ?? null,
@@ -127,8 +144,8 @@ export class Wardrobe {
     const [figureBytes, paramsBytes] = await Promise.all([this.blob(appearance, AVATAR_YAML_MAX), this.blob(params, AVATAR_YAML_MAX)]);
     if (!figureBytes || (params && !paramsBytes)) return state;
     const sample = async (kind: Kind, key: string) => {
-      const body = await this.blob(entries.get(samplePath(kind, key)), WARDROBE_SAMPLE_MAX_BYTES);
-      if (!body || !sampleWebp(body)) return {};
+      const body = await this.blob(state.sampleFiles.get(samplePath(kind, key)), WARDROBE_SAMPLE_MAX_BYTES);
+      if (!body) return {};
       const hash = sha(body);
       state.samples.set(hash, body);
       return { sample: hash };
@@ -166,16 +183,17 @@ export class Wardrobe {
     if (outfit && wardrobe_view && digest) return { outfitId: outfit.id, outfit: digest, figure: wardrobe_view.source.figure };
   }
 
-  async poseSample(id: string): Promise<Buffer | undefined> {
-    const { head, list } = this.snapshot;
-    if (!head || !list.poses.some((pose) => pose.id === id && pose.sample)) return;
-    const file = samplePath("poses", id);
-    const body = await this.blob((await this.git.tree(head, [file])).get(file), WARDROBE_SAMPLE_MAX_BYTES);
-    if (body && sampleWebp(body)) return body;
+  poseSample(id: string): Promise<Buffer | undefined> {
+    return this.blob(this.snapshot.sampleFiles.get(samplePath("poses", id)), WARDROBE_SAMPLE_MAX_BYTES);
   }
 
   async blob(entry: TreeEntry | undefined, max: number): Promise<Buffer | undefined> {
     return entry && entry.bytes <= max ? (await this.git.blobs([entry])).get(entry.id) : undefined;
+  }
+
+  private async hasSample(entry: TreeEntry | undefined): Promise<boolean> {
+    const bytes = await this.blob(entry, WARDROBE_SAMPLE_MAX_BYTES);
+    return bytes !== undefined && sampleWebp(bytes);
   }
 
   addOutfit(input: Omit<Outfit, "id"> & { id?: string; wear?: boolean }): Promise<Sampled<Outfit>> {
@@ -186,7 +204,7 @@ export class Wardrobe {
       if (list.raw.length >= WARDROBE_OUTFITS_MAX) throw new HttpError(409, "full");
       const item = { id, name: input.name, prompt: input.prompt };
       const file = samplePath("outfits", id);
-      return { result: { ...item, sample: entries.has(file) }, edits: [write(WARDROBE, yaml({
+      return { result: { ...item, sample: await this.hasSample(entries.get(file)) }, edits: [write(WARDROBE, yaml({
         ...list.fields, wearing: input.wear || list.items.length === 0 ? id : list.wearing, outfits: [...list.raw, item],
       }))] };
     });
@@ -212,7 +230,7 @@ export class Wardrobe {
       const item: Pose = { ...rest, id, named, full_only, shape, by };
       const file = samplePath("poses", id);
       const sample = trial?.(this.source());
-      return { result: { ...item, sample: Boolean(sample) || entries.has(file) }, edits: [
+      return { result: { ...item, sample: Boolean(sample) || await this.hasSample(entries.get(file)) }, edits: [
         write(POSES, yaml({ ...list.fields, poses: [...list.raw, item] })), ...(sample ? [write(file, sample)] : []),
       ] };
     });
