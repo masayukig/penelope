@@ -2789,6 +2789,7 @@ const cameraFigure = "a".repeat(64);
 const cameraOutfits = { coat: "b".repeat(64), shirt: "c".repeat(64) };
 const cameraPoses = {
   wave: { digest: "d".repeat(64), named: false, full_only: false },
+  turn: { digest: "1".repeat(64), named: false, full_only: true },
   back: { digest: "e".repeat(64), named: false, full_only: true, faceless: true as const },
   bow: { digest: "f".repeat(64), named: true, full_only: true, moods: ["neutral"] as ["neutral"] },
 };
@@ -2927,8 +2928,8 @@ test("explicit replaces rejects a used alternative with a different framing set"
   const house = await open(t, undefined, undefined, owned, appOrigin);
   const phone = await house.signInApp();
   await house.agent("/sync", "POST", cameraStatus());
-  assert.equal((await house.agent(`/stock/pictures/${pictureId(1)}`, "PUT", standing("back", "coat", null))).status, 201);
-  await phone.call(shotPath, "POST", undefined, { pictures: [{ agent_id: "fern", picture_id: pictureId(1) }] });
+  assert.equal((await house.agent(`/stock/pictures/${pictureId(1)}`, "PUT", standing("turn"))).status, 201);
+  assert.equal((await phone.call(shotPath, "POST", undefined, { pictures: [{ agent_id: "fern", picture_id: pictureId(1) }] })).status, 204);
   const response = await house.agent(`/stock/pictures/${pictureId(2)}`, "PUT", { ...standing(), replaces: pictureId(1) });
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), { error: "invalid-replacement" });
@@ -3077,6 +3078,22 @@ test("a restored house retires a picture with missing bytes and refuses uploads 
   const atFence = await restored.agent(`/stock/pictures/${pictureId(2, 60_000)}`, "PUT", standing());
   assert.equal(atFence.status, 410);
   assert.deepEqual(await atFence.json(), { error: "picture-expired" });
+});
+
+test("the camera shows the last named pose as failed after its drawer becomes idle", { timeout: 5_000 }, async (t) => {
+  const house = await open(t, undefined, undefined, owned, appOrigin);
+  const phone = await house.signInApp();
+  const stream = await phone.stream();
+  const view = { ...cameraView, conversation: { kind: "dm", agent_id: "fern" } };
+  await house.agent("/sync", "POST", cameraStatus());
+  assert.equal((await house.agent("/stock/progress", "PUT", {
+    state: "idle", items: [{ target: { slot: "named", pose_id: "bow" }, state: "failed" }],
+  })).status, 204);
+  const response = await phone.call("/api/camera/view", "PUT", stream.ready.connection, view);
+  assert.equal(response.status, 200);
+  const { residents } = await response.json() as HouseCamera;
+  const bow = residents[0]?.stand?.named_poses.find(({ pose }) => pose.id === "bow");
+  assert.deepEqual(bow?.drawing, { state: "failed" });
 });
 
 test("expired drawer progress no longer appears in a new camera view", { timeout: 5_000 }, async (t) => {
