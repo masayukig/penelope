@@ -2,7 +2,7 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { useCallback, useEffect, useState } from "react";
 
-import { FRAMINGS, type Framing, type PoseSketch, type PoseTrial } from "@penelope/contract";
+import { FRAMINGS, type Framing, type OutfitRef, type PoseSketch, type PoseTrial } from "@penelope/contract";
 
 import { type Api, Refused } from "../model/api.ts";
 import { faceWord } from "./words.ts";
@@ -20,7 +20,7 @@ const reasons: Record<string, string> = {
   "drawer-unavailable": "いまは描けません。しばらくしてからお試しください。",
 };
 
-export function usePoseTrial(api: Api, describeError: PoseError, refresh: () => Promise<void>) {
+export function usePoseTrial(api: Api, describeError: PoseError, refresh: () => Promise<void>, onOutfit: (outfit: OutfitRef) => void) {
   const [run, setRun] = useState<Run>();
   const expire = useCallback((id: string) => {
     setRun((now) => now?.kind === "result" && now.trial.id === id ? expired : now);
@@ -38,7 +38,9 @@ export function usePoseTrial(api: Api, describeError: PoseError, refresh: () => 
     const timer = setTimeout(async () => {
       try {
         const trial = await api.poseTrial(id);
-        if (active) setRun((now) => now === run ? { kind: "result", trial } : now);
+        if (!active) return;
+        setRun((now) => now === run ? { kind: "result", trial } : now);
+        if (trial.state === "stale") void refresh();
       } catch (failure) {
         if (!active) return;
         if (failure instanceof Refused && failure.status === 404) expire(id);
@@ -49,13 +51,15 @@ export function usePoseTrial(api: Api, describeError: PoseError, refresh: () => 
       }
     }, 2000);
     return () => { active = false; clearTimeout(timer); };
-  }, [api, describeError, expire, run]);
+  }, [api, describeError, expire, refresh, run]);
 
   const start = async (sketch: PoseSketch) => {
     setRun({ kind: "starting" });
     let result: Run | undefined;
     try {
-      result = { kind: "result", trial: await api.startPoseTrial(sketch) };
+      const trial = await api.startPoseTrial(sketch);
+      onOutfit(trial.outfit);
+      result = { kind: "result", trial };
     } catch (failure) {
       const fallback = failure instanceof Refused ? reasons[failure.message] : undefined;
       const text = describeError(failure, fallback ?? "試し描きを頼めませんでした。もう一度お試しください。");
@@ -83,27 +87,37 @@ const states = {
 const frameNames: Record<Framing, string> = { full: "全身", knee: "膝から上", bust: "バストアップ" };
 type Done = Extract<PoseTrial, { state: "done" }>;
 
-export function TrialPreview({ api, run, describeError, onExpire }: {
-  api: Api; run: Run | undefined; describeError: PoseError; onExpire: (id: string) => void;
-}) {
+type PreviewProps = {
+  api: Api;
+  describeError: PoseError;
+  onExpire: (id: string) => void;
+  onVisibleTrialChange: (id: string | undefined) => void;
+};
+
+export function TrialPreview({ run, ...props }: PreviewProps & { run: Run | undefined }) {
   if (run?.kind === "starting") return <p role="status">{run.outdated ? changed.text : "試し描きを頼んでいます…"}</p>;
   if (run?.kind === "notice") return run.error ? <div role="alert"><Banner status="error" title={run.text} /></div> : <p role="status">{run.text}</p>;
   if (!run) return null;
   const { trial } = run;
-  if (trial.state === "done") return <TrialResult key={trial.id} {...{ api, trial, describeError, onExpire }} />;
+  if (trial.state === "done") return <TrialResult key={trial.id} trial={trial} {...props} />;
   return trial.state === "queued" || trial.state === "drawing" ? <p role="status">{states[trial.state]} · {trial.outfit.name}</p>
     : <div role="alert"><Banner status="error" title={states[trial.state]} /></div>;
 }
 
-function TrialResult({ api, trial, describeError, onExpire }: { api: Api; trial: Done; describeError: PoseError; onExpire: (id: string) => void }) {
+function TrialResult({ trial, ...props }: PreviewProps & { trial: Done }) {
   const [frame, setFrame] = useState<Framing>("full");
+  const selectFrame = (next: Framing) => {
+    if (next === frame) return;
+    props.onVisibleTrialChange(undefined);
+    setFrame(next);
+  };
   return (
     <div className="pose-result">
-      <TrialImage key={frame} api={api} id={trial.id} frame={frame} describeError={describeError} onExpire={onExpire} />
+      <TrialImage key={frame} id={trial.id} frame={frame} {...props} />
       {!trial.full_only && (
         <div className="pose-framings" role="group" aria-label="試し描きの構図">
           {FRAMINGS.map((item) => (
-            <Button key={item} type="button" label={frameNames[item]} variant={frame === item ? "primary" : "ghost"} aria-pressed={frame === item} onClick={() => setFrame(item)} />
+            <Button key={item} type="button" label={frameNames[item]} variant={frame === item ? "primary" : "ghost"} aria-pressed={frame === item} onClick={() => selectFrame(item)} />
           ))}
         </div>
       )}
@@ -112,9 +126,7 @@ function TrialResult({ api, trial, describeError, onExpire }: { api: Api; trial:
   );
 }
 
-function TrialImage({ api, id, frame, describeError, onExpire }: {
-  api: Api; id: string; frame: Framing; describeError: PoseError; onExpire: (id: string) => void;
-}) {
+function TrialImage({ api, id, frame, describeError, onExpire, onVisibleTrialChange }: PreviewProps & { id: string; frame: Framing }) {
   const [src, setSrc] = useState<string>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -127,18 +139,24 @@ function TrialImage({ api, id, frame, describeError, onExpire }: {
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
       if (failure instanceof Refused && failure.status === 404) onExpire(id);
-      else setError(describeError(failure, "試し描きの画像を読み込めませんでした。"));
+      else {
+        onVisibleTrialChange(undefined);
+        setError(describeError(failure, "試し描きの画像を読み込めませんでした。"));
+      }
     });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [api, describeError, frame, id, onExpire]);
+  }, [api, describeError, frame, id, onExpire, onVisibleTrialChange]);
 
   return (
     <div className="pose-preview">
       {error ? <Banner status="error" title={error} /> : src ? (
-        <img src={src} alt={`試し描き・${frameNames[frame]}`} onError={() => setError("試し描きの画像を表示できませんでした。")} />
+        <img src={src} alt={`試し描き・${frameNames[frame]}`} onLoad={() => onVisibleTrialChange(id)} onError={() => {
+          onVisibleTrialChange(undefined);
+          setError("試し描きの画像を表示できませんでした。");
+        }} />
       ) : <span role="status">画像を読み込み中…</span>}
     </div>
   );
