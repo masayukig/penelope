@@ -32,14 +32,14 @@ test("the intake returns a fresh copy of the main agent's status without a token
   const { clock, intake, sandbox } = await start(t);
   const initial = await ask(intake, "/v1/status");
   assert.equal(initial.status, 200);
-  assert.deepEqual(initial.json(), { mood: null, sleep: { state: "awake" }, sleepiness: 0, awake_seconds: 0, activity: "idle" });
+  assert.deepEqual(initial.json(), { mood: null, mood_face: null, outfit: null, avatar_revision: null, sleep: { state: "awake" }, sleepiness: 0, awake_seconds: 0, activity: "idle" });
 
   clock.advance(6 * 60);
   assert.equal((await ask(sandbox, "/v1/mood", { headers, json: { agent: "main", mood: "Calm" } })).status, 204);
   const wake_at = "2026-11-28T16:00:00Z";
   assert.equal((await ask(sandbox, "/v1/sleep", { headers, json: { agent: "main", wake_at } })).status, 200);
   assert.deepEqual((await ask(intake, "/v1/status")).json(), {
-    mood: "Calm", sleep: { state: "falling_asleep", wake_at: "2026-11-28T16:00:00.000+00:00" }, sleepiness: 25, awake_seconds: 21_600, activity: "idle",
+    mood: "Calm", mood_face: null, outfit: null, avatar_revision: null, sleep: { state: "falling_asleep", wake_at: "2026-11-28T16:00:00.000+00:00" }, sleepiness: 25, awake_seconds: 21_600, activity: "idle",
   });
 });
 
