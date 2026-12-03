@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   HOUSE_EXPRESSIONS, type HouseExpression, isWardrobeId, type Outfit,
   type Pose, type PoseDraft, type PoseSketch, WARDROBE_NAME_MAX, WARDROBE_PROMPT_MAX,
@@ -89,7 +91,7 @@ export function document(bytes: Buffer) {
   return { doc, source };
 }
 
-function mapping(bytes: Buffer): Fields | undefined {
+export function mapping(bytes: Buffer): Fields | undefined {
   try { return fields(document(bytes).doc.toJS({ maxAliasCount: 0 })); }
   catch { return undefined; }
 }
@@ -118,4 +120,14 @@ export function poses(bytes: Buffer): Poses | undefined {
     if (by !== "self" && by !== "owner") return "by must be self or owner";
     return { ...parsed, id: key, by, named: parsed.named ?? false, full_only: parsed.full_only ?? false, shape: parsed.shape ?? "portrait" };
   });
+}
+
+export function wearing(list: Outfits | undefined): Outfit | undefined {
+  return list?.items.find((item) => item.id === list.wearing);
+}
+
+export function sha(bytes: Buffer | string): string { return createHash("sha256").update(bytes).digest("hex"); }
+export function digest(...value: unknown[]): string { return sha(JSON.stringify(value)); }
+export function poseDigest(pose: PoseSketch): string {
+  return digest(pose.prompt, pose.moods ? [...pose.moods].sort() : null, pose.faceless ?? false, pose.full_only ?? false, pose.shape ?? "portrait");
 }
