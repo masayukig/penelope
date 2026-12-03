@@ -175,10 +175,10 @@ export class Drawer {
 
   private async paint(plan: StockPlan | undefined, job: Job, tellHouse: boolean, signal: AbortSignal): Promise<void> {
     const started = this.now();
-    if (tellHouse) await this.publish(plan, job, signal);
+    if (tellHouse) await this.publish(plan, job, signal, true);
     let beat: Promise<unknown> = Promise.resolve();
     const heartbeat = setInterval(() => {
-      beat = Promise.all([tellHouse ? this.publish(plan, job, signal) : undefined, this.readWork(signal)]);
+      beat = Promise.all([tellHouse ? this.publish(plan, job, signal, true) : undefined, this.readWork(signal)]);
     }, PROGRESS_MS).unref();
     try {
       let image: Drawing | undefined;
@@ -251,6 +251,9 @@ export class Drawer {
     }
     await response?.body?.cancel().catch(() => {});
     this.pending = undefined;
+    if (job.kind === "trial" && status >= 400 && status < 500 && status !== 404 && status !== 409 && status !== 410) {
+      await this.reportTrial(job.id, { agent: "main", state: "failed" }, signal);
+    }
   }
 
   private async reportTrial(id: string, report: PoseTrialReport, signal: AbortSignal): Promise<number> {
@@ -262,7 +265,7 @@ export class Drawer {
     return status;
   }
 
-  private async publish(plan: StockPlan | undefined, job: Job | undefined, signal: AbortSignal): Promise<void> {
+  private async publish(plan: StockPlan | undefined, job: Job | undefined, signal: AbortSignal, force = false): Promise<void> {
     const unavailable = this.now() < this.rendererRetryAt;
     const items: HouseStockProgress["items"] = (plan?.slots ?? []).flatMap(({ target, candidates }) => {
       if (!candidates.length) return [];
@@ -273,10 +276,10 @@ export class Drawer {
     const report: HouseStockProgress = { state: unavailable ? "unavailable" : job ? "working" : "idle", items };
     const body = JSON.stringify(report);
     const now = this.now();
-    if (this.progress?.body === body && now - this.progress.at < PROGRESS_MS) return;
-    this.progress = { body, at: now };
+    if (!force && this.progress?.body === body && now - this.progress.at < PROGRESS_MS) return;
     const response = await this.request("house", PROGRESS, signal, body, 4);
-    if (response?.status !== 204 && !signal.aborted) this.log(`house progress ${response?.status ?? 0}`);
+    if (response?.status === 204) this.progress = { body, at: now };
+    else if (!signal.aborted) this.log(`house progress ${response?.status ?? 0}`);
     await response?.body?.cancel().catch(() => {});
   }
 
@@ -332,7 +335,10 @@ export class Drawer {
     const pending = this.pending;
     const deadlines = [this.houseRetryAt, this.backendRetryAt, this.rendererRetryAt, this.trialReport?.retryAt ?? 0, ...this.failed.values()];
     if (pending) deadlines.push(pending.syncRev === undefined ? pending.retryAt : pending.retryAt + 25_000);
-    if (stock && this.progress && now < this.rendererRetryAt) deadlines.push(this.progress.at + PROGRESS_MS);
+    if (stock && (pending || now < this.rendererRetryAt)) {
+      const refreshAt = (this.progress?.at ?? 0) + PROGRESS_MS;
+      deadlines.push(refreshAt > now ? refreshAt : now + 2_000);
+    }
     const until = Math.min(...deadlines.filter((at) => at > now));
     const waiting: Promise<unknown>[] = [];
     const poll = async (via: "backend" | "house", path: string, seconds: number) => {

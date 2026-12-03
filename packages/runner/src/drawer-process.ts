@@ -52,8 +52,9 @@ export async function superviseDrawer(env: Env, signal: AbortSignal): Promise<vo
     };
     signal.addEventListener("abort", stop, { once: true });
     await new Promise<void>((resolve) => {
-      child.once("error", () => {});
-      child.once("close", () => resolve());
+      const done = () => resolve();
+      child.once("error", done);
+      child.once("close", done);
     });
     clearTimeout(kill);
     signal.removeEventListener("abort", stop);

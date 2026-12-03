@@ -22,7 +22,7 @@ export async function readAvatarTree(memory: string, revision: string, signal: A
     cwd: root, timeout: 10_000, maxBuffer: AVATAR_YAML_MAX, encoding: "buffer", signal,
     env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
   })).stdout;
-  const entries = (await git("ls-tree", "-rlz", revision, "--", ...files, "wardrobe", "poses")).toString().split("\0");
+  const entries = (await git("ls-tree", "-rltz", revision, "--", ...files, "wardrobe", "poses")).toString().split("\0");
   const paths = new Map(entries.flatMap((line) => {
     const entry = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t([\s\S]+)$/.exec(line);
     return entry ? [[entry[3]!, { id: entry[1]!, bytes: Number(entry[2]) }] as const] : [];
@@ -31,11 +31,12 @@ export async function readAvatarTree(memory: string, revision: string, signal: A
     const entry = paths.get(file);
     if (entry && entry.bytes <= AVATAR_YAML_MAX) return git("cat-file", "blob", entry.id);
   }));
-  if (!appearance || !params || !wardrobe || !poseList) return;
+  if (!appearance || !params || !wardrobe) return;
   const body = mapping(appearance)?.body;
   const list = outfits(wardrobe);
   const outfit = wearing(list);
-  const choices = poses(poseList)?.items;
+  const hasPoses = entries.some((entry) => entry.slice(entry.indexOf("\t") + 1) === "poses.yaml");
+  const choices = poseList ? poses(poseList)?.items : hasPoses ? undefined : [];
   if (typeof body !== "string" || !body.trim() || body.includes("\0") || !mapping(params) || !outfit || !choices ||
       list!.items.length > WARDROBE_OUTFITS_MAX || choices.length > WARDROBE_POSES_MAX ||
       choices.filter((pose) => pose.named).length > WARDROBE_NAMED_POSES_MAX) return;

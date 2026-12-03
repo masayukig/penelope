@@ -49,6 +49,7 @@ function setup(t: TestContext) {
   const house = { origin: new URL("https://house.example.com"), token: "house" };
   const rig = {
     work, stock, requests, draws, delays, memory, commit, stop, now: () => now,
+    advance: (ms: number) => { now += ms; },
     deletions: [] as string[],
     houseGet: (_wait: number) => new Response(JSON.stringify(stock)),
     write(path: string, body: string): Response {
@@ -131,6 +132,71 @@ test("draws the trial, empty camera pool, requested named pose, outfit sample, r
   assert.deepEqual(rig.draws, ["test pose", "stand still", "wave", "standing, facing viewer, arms at sides", "stand still", "stand still", "wave"]);
   const done = rig.requests.find(({ path, body }) => path.includes("trials/") && JSON.parse(body).state === "done");
   assert.equal(JSON.parse(done!.body).source.face, "happy");
+});
+
+test("a permanently rejected trial result ends the trial without redrawing", async (t) => {
+  const rig = setup(t);
+  rig.work.trials = [trial];
+  rig.houseGet = () => new Response(null, { status: 404 });
+  rig.onWait = () => rig.stop.abort();
+  const write = rig.write;
+  rig.write = (path, body) => JSON.parse(body).state === "done" ? new Response(null, { status: 413 }) : write(path, body);
+  await rig.run();
+  assert.deepEqual(rig.draws, ["test pose"]);
+  assert.deepEqual(rig.requests.map(({ body }) => JSON.parse(body).state), ["drawing", "done", "failed"]);
+});
+
+test("refreshes progress within 20 seconds across consecutive drawings for the same slot", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const rig = setup(t);
+  rig.stock.camera.waiting_poses = [];
+  mkdirSync(join(rig.memory, "avatar/wardrobe"));
+  writeFileSync(join(rig.memory, "avatar/wardrobe/coat.webp"), "sample");
+  rig.work.avatar_revision = rig.commit();
+  const start = rig.now();
+  const progress: { at: number; body: string }[] = [];
+  rig.draw = async () => {
+    if (rig.draws.length === 1) {
+      rig.advance(14_000);
+      t.mock.timers.tick(14_000);
+    } else {
+      // The timer can fire before the wall clock reaches the deduplication cutoff.
+      rig.advance(14_999);
+      t.mock.timers.tick(15_000);
+      rig.advance(6_001);
+      t.mock.timers.tick(6_001);
+    }
+    return image;
+  };
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.endsWith("progress")) progress.push({ at: rig.now(), body });
+    const response = write(path, body);
+    if (rig.stock.pictures.length === 2) rig.stop.abort();
+    return response;
+  };
+  await rig.run();
+  assert.deepEqual(rig.draws, ["stand still", "stand still"]);
+  for (const [i, { at, body }] of progress.entries()) {
+    assert.equal(body, progress[0]!.body);
+    assert.ok(at - (progress[i - 1]?.at ?? start) <= 20_000, "drawing progress went quiet for more than 20 seconds");
+  }
+  assert.ok(rig.now() - (progress.at(-1)?.at ?? start) <= 20_000);
+});
+
+test("draws a trial when the committed avatar has no poses file", async (t) => {
+  const rig = setup(t);
+  rmSync(join(rig.memory, "avatar/poses.yaml"));
+  rig.work.avatar_revision = rig.commit();
+  rig.work.trials = [trial];
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("trials/") && JSON.parse(body).state !== "drawing") rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  assert.deepEqual(rig.draws, ["test pose"]);
+  assert.ok(rig.requests.some(({ path, body }) => path.includes("trials/") && JSON.parse(body).state === "done"));
 });
 
 test("a committed change during rendering discards the old drawing, but worktree edits are not drawing input", async (t) => {
