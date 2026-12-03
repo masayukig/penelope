@@ -174,6 +174,10 @@ receivers の本体（以下、本体）とプラグインの境目。実装は�
 
 設定例は [Kubernetes の見本](../deploy/kubernetes/README.md#家を有効にする)にある。
 
+### 立ち絵のための同期
+
+対応するプラグインは [backend の写真用の口](backend.md#家と描画ワーカーへの口)から `HouseAvatarPhotoSync` を読み、`protocol: 3` の [写真の対応と着替えの同期](house.md#写真の対応と着替えの同期)に足す。気分の顔を送る場合は `status.mood_face` とする。写真が未対応か口を読めないときも、写真の欄を省いて通常の同期を続ける。家が写真の版を受理した応答の `outfit_ack` だけを backend に渡す。着替えの行を出来事に作り直さず、画像も運ばない。
+
 ## Alertmanager のプラグイン
 
 Alertmanager の webhook（`webhook_configs`）の知らせを受ける。`plugin` は `alertmanager`、種類は webhook。

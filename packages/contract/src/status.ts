@@ -1,3 +1,5 @@
+import type { HouseExpression } from "./house.ts";
+
 export type ContextUsage = {
   tokens: number;
   context_window: number;
@@ -11,6 +13,7 @@ export const MOOD_MAX_LENGTH = 160;
 
 export type AgentStatus = {
   mood: string | null;
+  mood_face?: HouseExpression;
   sleep: SleepStatus;
   sleepiness: number;
   awake_seconds: number;

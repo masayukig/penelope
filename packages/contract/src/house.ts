@@ -1,3 +1,4 @@
+import type { HouseAvatarPhotoChanged, HouseAvatarPhotoSync, HouseAvatarPhotoSyncAck, HousePhotoOutfit } from "./avatar-photo.ts";
 import type { Delivery } from "./events.ts";
 import type { REPLY_IMAGE_TYPES } from "./images.ts";
 import type { ReplyImageUpload } from "./sandbox.ts";
@@ -8,6 +9,7 @@ export type HouseRoom = { id: string; name: string; description: string; capacit
 
 export type HouseAgentStatus = {
   mood: string | null;
+  mood_face?: HouseExpression;
   sleepiness: number;
   sleep: SleepStatus;
   activity?: AgentActivity;
@@ -111,6 +113,7 @@ export type HouseAgentIdentity = HouseActor & {
   avatar_url?: string;
   avatar_urls?: Partial<Record<HouseExpression, string>>;
   expression?: HouseExpression;
+  photo_outfit?: HousePhotoOutfit;
   personal_url?: string;
   chat_url?: string;
 };
@@ -143,6 +146,7 @@ export type HousePersonView = HousePersonFloor & {
   unread: HouseUnread;
   location_sharing?: HouseLocationSharing;
   outing_chat?: HouseOutingChat;
+  photo_camera?: true;
 };
 /** An event as people are given it. `seq` is its place in the house's record: a later event has a greater one. */
 export type HousePersonEvent = HouseEvent & { seq: number };
@@ -152,6 +156,19 @@ export type HouseHistory = { events: HousePersonEvent[]; before?: string };
 export type HouseDirectHistory = { events: HousePersonDirectEvent[]; before?: string };
 export type HousePersonOutingEvent = HouseOutingEvent & { seq: number };
 export type HouseOutingHistory = { events: HousePersonOutingEvent[]; before?: string };
+type HouseOutfitLine = Omit<HouseEventBase, "actor"> & {
+  kind: "outfit_changed";
+  actor: HouseActor & { kind: "agent" };
+  outfit_name: string;
+  seq: number;
+};
+export type HouseRoomOutfitLine = HouseOutfitLine & Pick<HousePersonEvent, "room">;
+export type HouseDirectOutfitLine = HouseOutfitLine & Pick<HousePersonDirectEvent, "dm">;
+export type HouseOutingOutfitLine = HouseOutfitLine & Pick<HousePersonOutingEvent, "outing">;
+export type HousePhotoHistory = Omit<HouseHistory, "events"> & { events: (HousePersonEvent | HouseRoomOutfitLine)[] };
+export type HousePhotoDirectHistory = Omit<HouseDirectHistory, "events"> & { events: (HousePersonDirectEvent | HouseDirectOutfitLine)[] };
+export type HousePhotoOutingHistory = Omit<HouseOutingHistory, "events"> & { events: (HousePersonOutingEvent | HouseOutingOutfitLine)[] };
+
 export type HouseAppTokenRequest = { code: string; code_verifier: string; device_name: string };
 export type HouseAppTokenResponse = { token: string };
 export type HouseAppDevice = { id: string; name: string; created_at: string; last_used_at: string | null; location_sender?: boolean };
@@ -197,12 +214,21 @@ export type HouseStreamEvents = {
   outing: HousePersonOutingEvent;
 };
 
+export type HousePhotoStreamEvents = Omit<HouseStreamEvents, "room" | "dm" | "outing"> & {
+  room: HousePersonEvent | HouseRoomOutfitLine;
+  dm: HousePersonDirectEvent | HouseDirectOutfitLine;
+  outing: HousePersonOutingEvent | HouseOutingOutfitLine;
+  avatar_photo: HouseAvatarPhotoChanged;
+};
 export const HOUSE_OWNER_WAKE_HEADER = "x-house-owner-wake";
 export type HouseWakeRequest = { wake_at: string };
 export type HouseWakeAccepted = { expires_at: string };
 export type HouseWakeDelivery = HouseWakeRequest & HouseWakeAccepted & { id: string };
 
-export type HouseSync = { status: HouseAgentStatus; ack?: string[]; protocol?: 2 | 3 };
+export type HouseSync = { status: HouseAgentStatus; ack?: string[] } & (
+  | { protocol?: 2; avatar_photo?: never }
+  | { protocol: 3; avatar_photo?: HouseAvatarPhotoSync }
+);
 export type HouseSyncResult = { house: HouseView; pending: HouseDelivery[] };
 export type HouseConversationSyncResult = {
   house: HouseView;
@@ -210,5 +236,5 @@ export type HouseConversationSyncResult = {
   location_pending?: HouseLocationDelivery[];
 } & (
   | { protocol: 2; outing_pending?: never; wake_pending?: never }
-  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery }
+  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery; avatar_photo?: HouseAvatarPhotoSyncAck }
 );

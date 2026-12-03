@@ -31,6 +31,8 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 | `GET /v1/status?agent=main` | 眠りの状態、眠気、気分を読む |
 | `POST /v1/sleep` | 本体のターンの後に眠りを始める |
 | `POST /v1/mood` | 本体の気分を置き換える |
+| `GET /v1/avatar/wardrobe?agent=main`・`POST /v1/avatar/wardrobe` | たんすを読む、服を足す・着替える・見本を補う |
+| `GET /v1/avatar/poses?agent=main`・`POST /v1/avatar/poses` | ポーズを読む、足す・消す |
 | `PUT /v1/model-settings` | runner のモデル候補を知らせ、オーナーの設定を読む |
 | `POST /v1/events/ack` | 済んだ出来事を知らせる |
 | `POST /v1/self-events` | 自分宛ての出来事を入れる |
@@ -310,6 +312,24 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 成功は `204`。runner は本体だけに `mood` ツールを渡す。呼び出すと、次のターンを待たずに保存済みの気分を置き換える。
 
+新しい runner の `mood` ツールは `mood_face` も必須とし、`HouseExpression` の九種の顔から一つ選ぶ。backend は文と顔を同時に置き換える。旧 runner の本文に `mood_face` がない場合は文だけ保存して以前の顔を消す。未知の顔と `null` は `400` で、文も顔も変えない。眠気と返事の `expression` は別のまま。
+
+## たんすとポーズ
+
+たんすの形と backend がコミットする条件は [backend の「写真用のアバター」](backend.md#写真用のアバター)。sandbox からは認証した既存の口を通り、`agent` は `main` のみ（自己申告の欄であり権限境界ではない）。CLI は YAML を直接書かない。
+
+| 要求 | 本文 | 成功 |
+| --- | --- | --- |
+| `GET /v1/avatar/wardrobe?agent=main` | なし | `200`、`AvatarWardrobeView` |
+| `POST /v1/avatar/wardrobe` | `AvatarWardrobeCommand` | `200`、更新後の同じ型 |
+| `GET /v1/avatar/poses?agent=main` | なし | `200`、`AvatarPoseSettings`。個人ページ用の `sample_url` は省く |
+| `POST /v1/avatar/poses` | `AvatarSandboxPoseCommand` | `200`、更新後の同じ型 |
+
+- POST は読んだ版の `revision` を送る。引数・本文が不正なら `400`、認証できなければ `401`、未知の ID や未対応の口は `404`。対象が変わったら `409` (`avatar-conflict`) として自動では上書きしない。本文の上限は 2 MiB（`413`）、JSON 以外は `415`、コミットに失敗したら `500`。見本の `sample_png` は 1 MiB 以下の PNG の標準 Base64。
+- `wardrobe list` と `wardrobe wear <id>` で服を読む、着替える。`wardrobe add --name <name> --prompt <prompt> --sample <png>` で一着を加え、移行で見本がない服は `wardrobe sample <id> <png>` で補える。既に登録した固定の見本は変えない。見本のパスは CLI が読んで中身を送り、backend はパスを受け取らない。
+- `wardrobe pose list`、`wardrobe pose add --name <name> --prompt <prompt> [--mood <face>]... [--full-only] [--mood-free] [--named] [--shape portrait|square]`、`wardrobe pose remove <id>` を用意する。画像の形は省略すると縦長。ポーズを足した主体はこの口では常に `self`。CLI の書式が違えば正しい形を一行で返して終了コード 2、要求が拒否されたか通信が失敗したら 1。
+- `self-portrait` は既定の服をたんすから読み、オーナーからその絵だけの衣装を指定された場合だけその指定を優先する。服の見本を作って増やすことと、着替えることは別の操作。使い方は skill に置き、システムプロンプトには増やさない。
+
 ## セッションの切り替えの知らせ
 
 - 夜の切り替え（制御の出来事、[events.md](events.md) の「制御の出来事」）の手順を 1 回回し終えたら、runner が送る。body は `{agent, seq?, stages?, memory_reads?}`（型は `SessionRotatedRequest`）。`agent` は `main` だけで、ほかは `400`。
@@ -364,6 +384,7 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 | `sleep` | 起きていれば `{state: "awake"}`。寝つく間は `{state: "falling_asleep", wake_at}`、寝ていれば `{state: "asleep", wake_at}`。 `wake_at` は配置の時間帯での RFC 3339 の予定時刻 |
 | `sleepiness` | backend が計算した眠気。0〜100 の整数 |
 | `mood` | 本体が決めた現在の気分。初回の設定前は `null` |
+| `mood_face` | 気分に添えた `HouseExpression`。顔を選んでいない旧版の状態では省略 |
 | `awake_seconds` | 実際に起きた時刻からの秒数。眠りの間は増えない |
 | `context` | 直近の本体の通常のターンのコンテキストを表す `{tokens, context_window}`。報告がなければ欄ごと省く |
 

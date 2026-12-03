@@ -39,6 +39,8 @@
 
 ## Related ADRs
 
+- Related: [ADR-0094 ポーズ案を住人ごとの記憶に持つ](0094-keep-pose-definitions-in-memory.md)（ポーズと見本の専用の書き口も backend が持つ。runner の通常のコミット依頼は変えない）。
+
 - Related: [ADR-0006](0006-memory-kept-compatible-without-checks-committed-outside.md) の Decision 項 2（検査をやめる）と項 3（コミットは sandbox の外で backend がする）。内容の検査は復活させず、作業ツリーの権限だけをそろえる。
 - Related: [ADR-0022](0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md) の Decision 項 9（サブエージェントの途中経過とターンの終わり）。本体と同じ作業ツリーをコミットする。
 - Related: [ADR-0044](0044-check-memory-against-records-before-nightly-organization.md) の Decision 項 1（夜の切り替えを 4 段にする）。セッションの開始だけを行う段ではターンのコミットは発生しない。

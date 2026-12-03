@@ -1,6 +1,6 @@
 # Pod の形の仕様
 
-1 つの Pod に並ぶ 4 つのコンテナと、その UID・volume・網の向け直しを決める。sandbox の image と、配置のリポジトリの manifest は、これに合わせる。
+1 つの Pod に並ぶ 4 つの基本コンテナと、任意の描画ワーカーの UID・volume・網の向け直しを決める。sandbox の image と、配置のリポジトリの manifest は、これに合わせる。
 方針は [ADR-0001](adr/0001-one-pod-with-pi-inside-the-sandbox.md)・[ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)・[ADR-0003](adr/0003-all-egress-through-the-sentinel-passthrough-by-default.md)・[ADR-0004](adr/0004-the-sentinel-keeps-the-keys-through-a-replaceable-source.md)・[ADR-0006](adr/0006-memory-kept-compatible-without-checks-committed-outside.md)・[ADR-0011](adr/0011-a-full-dev-image-and-a-generic-user-home.md)・[ADR-0013](adr/0013-event-contents-in-sources-and-summaries-in-turns.md)・[ADR-0014](adr/0014-sandbox-loopback-left-open-and-pod-ports-on-unix-sockets.md)・[ADR-0020](adr/0020-connectors-with-a-usage-document-listed-in-the-prompt.md)・[ADR-0021](adr/0021-her-own-ssh-key-in-home-for-the-vms-she-makes.md)・[ADR-0035](adr/0035-tool-usage-and-shared-skills-as-image-skills.md) にある。
 
 「未決」と書いた点は、実装の作業単位が決めて、この文書を直す。
@@ -123,6 +123,16 @@ git -C /memory archive --format=tar --output="$backup/extensions.tar" '<正常�
 - 使い方は image の skill `avatar` にある。
 - 記憶の外の姿の置き場（`/etc/penelope/avatar/` など）を、penelope の image は読まない。配置がそこを `SDCTL_PARAMS` やオーナーの skill で指している間は、その配置の道具がそこを読む。
 
+## 立ち絵の描画ワーカー
+
+[ADR-0096](adr/0096-draw-photo-overlays-outside-agent-turns.md)。描画を有効にした配置だけに第五のコンテナを置く。Pi と別のプロセス・メモリ枠で動かし、描画用のイメージに `sdctl`、CPU の `isnet-anime` と画像処理の依存を閉じる。重みはハッシュと配布条件を確認して固定し、実行中のダウンロードを必要としない。backend と sandbox の標準イメージには入れない。
+
+- ワーカーの UID は 1003 とし、init container はこの UID の外向きも Sentinel へ向け直す。設定済みの sd-webui の宛先とサロゲート、公開 CA だけを与え、実 token、HOME、記憶、SQLite、在庫の永続領域は mount しない。要求のパラメータは [backend の「家と描画ワーカーへの口」](backend.md#家と描画ワーカーへの口)から取る。
+- backend とワーカーだけが mount する emptyDir に描画専用の Unix socket を置く。sandbox 向けの socket や取り込み口と共有しない。ワーカーは検査した PNG をこの口で返す。外から開ける TCP の待ち受けを足さない。
+- プロセスは一配置で同時一枚とする。配置時の資源の出発点はメモリ上限 3 GiB と CPU 2 スレッド。モデルの重みだけで約 168 MiB、試作でのピーク RSS は約 1.8 GiB だった。CPU 秒と壁時計は別で、複数スレッドにしても共有先での順番待ちは短くならない。実際のイメージと絵で資源枠を確認する。
+- バイト列の永続領域は backend だけが mount し、`PENELOPE_AVATAR_PHOTO_DIR` で指定する。写真用の在庫・試し描きのディレクトリはバックアップに載せない。既存の SQLite のバックアップに在庫のメタデータが含まれても、復元時に画像と照合して無い行を捨てる。
+- 家から backend への写真用 HTTPS は家専用の経路とし、個人ページの公開 Ingress には載せない。家と backend の組ごとに別の資格を設定する。ワーカーと receivers にはこの資格を渡さない。設定が欠ける配置は写真に対応済みとは通知しない。
+
 ## 待ち受け
 
 Pod の中のコンテナは網の名前空間を共有するので、TCP の待ち受けには sandbox からも loopback で届く。そのため、Pod の中のコンテナどうしのための口は Unix socket だけで待ち受ける（[ADR-0014](adr/0014-sandbox-loopback-left-open-and-pod-ports-on-unix-sockets.md)）。
@@ -146,7 +156,7 @@ Pod の中のコンテナは網の名前空間を共有するので、TCP の待
 - init container が iptables で、sandbox の UID の外向きの通信（TCP と名前解決、IPv4 と IPv6）を Sentinel へ向け直す。sandbox のコンテナは NET_ADMIN を持たない。
 - sandbox の UID の loopback への通信は、向け直しも止めもしない。backend の取り込み口・sandbox 向けの口と Sentinel の管理口には、TCP の待ち受けが無いので、loopback からは届かない（上の「待ち受け」）。
 - リンクローカル（169.254.0.0/16、fe80::/10）への通信も Sentinel へ向け直し、Sentinel が断って記録に残す。
-- ほかのコンテナの UID の通信は向け直さない。
+- ほかのコンテナの UID の通信は向け直さない。立ち絵の描画ワーカーは下記の専用 UID の規則に従う。
 
 未決:
 

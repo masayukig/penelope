@@ -56,6 +56,8 @@ Sentinel の承認は未実装だが、当初の設計では配置ごとの Web 
 
 ## Related ADRs
 
+- Related: [ADR-0094 ポーズ案を住人ごとの記憶に持つ](0094-keep-pose-definitions-in-memory.md)（ポーズの設定は個人のページに加え、同じ認証を使う）。
+
 - Supersedes（一部）: [ADR-0005 承認待ちは Sentinel が持ち、オーナーは Web UI で答える](0005-approvals-held-by-the-sentinel-answered-in-the-web-ui.md)（Decision 項 1（承認待ちの持ち主と答える場所）のうち、配置ごとの Web UI で答える点と、新しい承認待ちを Web Push か Slack で知らせる点）。
 - Supersedes（一部）: [ADR-0009 最初の UI は Web だけにし、新しい API と Astryx で作る](0009-web-ui-first-with-a-new-api-and-astryx.md)（配置ごとの Web UI の会話と、アプリがその会話 API を使う方針）。
 - Supersedes: [ADR-0027 本人への返事はすべて Web Push で知らせ、購読は配置ごとに backend が持つ](0027-every-reply-sent-by-web-push-with-subscriptions-per-deployment.md)。

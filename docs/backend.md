@@ -99,7 +99,95 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 - 表情の画像は、拡張子が `.png`・`.jpg`・`.jpeg`・`.gif`・`.webp`・`.svg` のどれか（`pngIcons` は `.png`）で、中身がその種類であり、4 MiB 以下で、リンクをたどった先が `/memory/avatar/` の中の普通のファイルであるもの。`/memory/avatar/` そのものがリンクなら、何も読まない。規則に合わない表情は出さず、ログに残す。`avatar.json` が読めないときはアイコンの無いエージェントとして出す。どちらでも起動は止めない。
 - 規則のコードは `packages/avatar` にあり、sandbox の `avatar check` も同じコードで読む（[pod.md](pod.md) の「アバター」）。
 - `avatar.json` と表情は、起動のときと、`/memory` のコミットが何かをコミットしたあと（ターンの終わり）に読み直す。画像の中身は、配るたびに読む。
-- 姿（`appearance.yaml`）と描画の既定（`sdctl-params.yaml`）も `/memory/avatar/` に置くが、backend は読まない。
+- 姿（`appearance.yaml`）と描画の既定（`sdctl-params.yaml`）も `/memory/avatar/` に置く。表情のアイコンを配る処理はこれらを読まない。下の写真の機能だけが使う。
+
+## 写真用のアバター
+
+[ADR-0092](adr/0092-keep-the-current-outfit-in-a-wardrobe.md) と [ADR-0094](adr/0094-keep-pose-definitions-in-memory.md)。服とポーズの正は記憶の二つのファイル。以下は `/memory/avatar/` からの相対パスである。
+
+`wardrobe.yaml`（`AvatarWardrobe`）:
+
+```yaml
+current:
+  outfit_id: navy-coat
+  changed_at: "2026-12-03T00:12:00Z"
+outfits:
+  - id: navy-coat
+    name: 紺のコート
+    prompt: "navy wool coat, white scarf, brown boots"
+    sample: wardrobe/navy-coat.png
+```
+
+`poses.yaml`（`AvatarPoseFile`）:
+
+```yaml
+poses:
+  - id: peace
+    name: ピース
+    prompt: "Front view. She holds a peace sign beside her face."
+    moods: [happy, laughing]
+    full_only: false
+    named: true
+    shape: portrait
+    by: owner
+    sample: poses/peace.png
+  - id: run-away
+    name: 走り去る
+    prompt: "Camera directly behind. Runs away without turning her head. Elbows bent, one sole visible."
+    mood_free: true
+    full_only: true
+    named: true
+    shape: square
+    by: self
+```
+
+- `current` は服を未選択なら `null`。着替えた時刻（RFC 3339 の UTC）が不明なら `changed_at: null`。同じ服を選び直しても変えない。服を足しても着替えない。ID は backend が作る一意の文字列で、名前とは別に持ち、再利用しない。名前は 1〜128 文字の 1 行、プロンプトは 1〜4096 文字。前後の空白を除き、NUL と不正な Unicode は受けない。
+- `moods` が省略または空なら、どの気分でも選べるがその気分の顔を付ける。`mood_free: true` は `moods` と併用できず、表情タグを一切足さない。`by` は認証した操作の口で決める。運用のポーズ例にはカメラ位置、体の向き、顔の向き、手足を分けて書く。走りや跳躍のような全身限定の案に、固定の立ち姿やカメラ目線を足さない。
+- 見本は PNG、1 MiB 以下。各例のように ID と結び付いたパスに固定する。素材は通常ファイルのみで、途中のディレクトリを含めリンクをたどらない。`avatar.json` の公開アイコンに見本を登録しない。服・ポーズに見本がなければ画面は代わりの印を出す。ポーズの見本は、指定した試し描きの全身か、ポーズの見本用の仕事で初めて検査に通った一枚から作る。後者は見本にだけ使い、在庫向けには別に描く。見本の書き込みも backend がコミットする。
+- backend はアバターの初回コピーのあと、たんすがまだ存在せず、既存の `appearance.yaml` に有効な `outfit` があるときだけ、`outfitName` とその文を一着にして着用中にする。名前が空なら「Default outfit」、時刻は `null` とし、着替えの行は作らない。同じコミットで元の `outfit`・`outfitName` を外し、残りの項目や例を保つ。再実行で二重登録せず、既存のたんすやそのリンクには触れない。たんすがまだなく、移行できる服もなければ未選択。自画像の skill はたんすから現在の服を読む。旧配置の skill を更新するまでは、個別に指定した服を除き旧形式しか読めないことに注意する。
+- CLI と個人のページは YAML を直接書かない。backend は対象の版（ファイルの内容による不透明な `revision`）と確定済みのファイル・作業ツリーを同じコミット待ち行列の中で照合して、対象の YAML と変更する見本だけをコミットする。未確定の直書き、または版の不一致は `409` (`avatar-conflict`)。同じ版で始めた二つの変更は、一方だけを確定する。用途別の書き込みであり、一般の記憶編集 API から `avatar/` は書けない。sandbox に `.git` の書き込み権は与えない。通常の Git 編集を遮断するものではない。
+- 描画で読めない定義は使わない。不正なポーズ項目や重複 ID は該当項目を飛ばす。安全に読み書きできない一覧は編集も断る。未作成の一覧は空として読める。不正な YAML を空として上書きしない。服の定義が変われば以前の内容で描いた絵を使わず、結果の受理時にも描画の入力が変わっていないことを確かめる。
+
+### 立ち絵の在庫と描画
+
+[ADR-0095](adr/0095-keep-one-stock-picture-across-framings.md) と [ADR-0096](adr/0096-draw-photo-overlays-outside-agent-turns.md)。在庫の画像は `PENELOPE_AVATAR_PHOTO_DIR` が指す backend 専用の永続領域に置く。未設定では描画と、家向けの写真用 API は無効。家向けの資格は `PENELOPE_AVATAR_PHOTO_HOUSE_TOKEN_FILE` で渡す。画像、試し描き、加工途中のデータを `/memory` や `/sources` に書かない。作業は一時ファイルで行い、すべての構図を検査して揃ったときだけ一つの絵 ID で公開する。
+
+- 絵一枚が全身・膝上・バストアップの PNG を持つ。全身限定なら全身だけ。PNG は各 4 MiB、各辺 2048 px 以下。服ごとの通常枠は今の気分で 4、残り八種で各 1、指名枠は通常枠とは別に一つのポーズにつき 1 を既定とする。配置の設定 `PENELOPE_AVATAR_PHOTO_CURRENT_COUNT`・`PENELOPE_AVATAR_PHOTO_OTHER_COUNT`・`PENELOPE_AVATAR_PHOTO_NAMED_COUNT` で上限目安を変えられる。各 1〜16 の整数。気分が変わっただけでは、目安を超えた未使用の絵も捨てない。
+- 気分の指定のあるポーズは、適合する気分でだけ選べる。指名枠はポーズごとに今の気分に合う絵を用意し、過去の気分の未使用分は残す。気分を問わない指名ポーズは全気分で枠を共有する。気分を問わないおまかせポーズはどの気分にも割り当てられるが、一枚を複数の枠には数えない。指名の絵はおまかせには混ぜない。候補がない場合に別の服や気分を代わりに選ばない。
+- おまかせ・指名とも、合う未使用の絵があればそれを先に選ぶ。次の絵で `except_picture_id` を受けたら別の未使用を優先し、なければ使用済みを含めて別の絵を探す。同じ絵しかなければそのままと伝えられる。構図が指定された場合はその構図を出せる候補を優先する。指名されたポーズが全身限定なら全身を返す。
+- 使用済みは、同じ服、気分の枠、おまかせまたは同じ指名、同じ構図組の代わりが公開されるまで候補に残す。同じ ID を未使用に戻さない。破棄は全構図を即座に候補・配信から外し、置き換えがなくてもファイルを削除する。破棄数は気分と操作時の構図別の件数だけを記録する。重ねて破棄しても加算せず、撮影の結果も破棄を取り消さない。
+- backend は起動時と、服・気分・ポーズ・撮影・破棄の変更を受けたときに不足を計算し直す。優先順はカメラが待つ指定の枠（現在の服と気分）、いまの服で撮れる通常枠が空、試し描き、今の気分の補充と残りの指名枠、見本のない新しいポーズの見本、ほかの気分の補充。同じ枠の繰り返し要求はまとめ、同じ優先度では受付順。古い服用の未着手の補充は外す。実行中のものは中断せず、結果を採る時点で姿・服・ポーズの入力を照合する。着替えだけで定義が変わっていなければ旧い服の在庫に入れてよい。
+- 生成または検査の失敗は一枠につき初回を含め 3 回まで。検査不合格なら異なる seed で試す。上限に達したら `failed` とし、次の不足走査だけでは再始動しない。カメラからの「もう一度」、または入力の変更で新しい試行を始める。接続不能は `unavailable` (`service`) として回数を消費せず、1 分から最大 15 分まで間隔を延ばして接続を再確認する。容量不足は `unavailable` (`capacity`)。適合するポーズがない場合は `no_pose`、指名が現在の気分に適合しなければ `mood`。秒数を推定できる場合だけ `eta_seconds` を出す。
+- 予算は一配置 1 GiB。たとえば一構図 0.7 MiB と仮定すると三構図で約 2.1 MiB、一着 12 枠と指名 5 枠で約 36 MiB、十着で約 360 MiB。4 MiB の上限いっぱいなら一着約 204 MiB。いずれも使用済み・作業中の余裕を除く試算で、実際の平均サイズではない。空きがなければ掃除してから補充する。着替えた服の未使用分を容量だけを理由に消さない。
+- 取得不能な行と孤児ファイルを起動時と定期的に突き合わせる。破棄済み、置き換え済み、定義が消えた絵のファイル、参照のない途中ファイルは掃除する。試し描きは受付から 24 時間で画像と結果を消す。試し描きから採った見本は失効しない。在庫ボリュームはバックアップしない。backend の SQLite を戻したときも、有効なファイルがなければ行を落として再計算する。記憶内の固定の見本は記憶のバックアップに含む。
+
+| SQLite の表 | 欄 |
+| --- | --- |
+| `avatar_photo_pictures` | `id`、`outfit_id`、`mood_face`、`pose_id`、`slot`、`input_revision`、`framing_media`、`created_at`、`used_at` |
+| `avatar_photo_jobs` | `id`、`kind`、`slot`、`input`、`priority`、`state`、`attempts`、`lease`、`next_at`、`created_at`、`result` |
+| `avatar_photo_changes` | `id`、`outfit_name`、`changed_at` |
+| `avatar_photo_discards` | `mood_face`、`framing`、`count` |
+
+### 家と描画ワーカーへの口
+
+家向けの口は配置間専用の HTTPS の行き先にだけ載せる。backend はこの家とこの配置の組専用の Bearer を読み取り専用の Secret ファイルから読む。一般の UI cookie、sandbox の token、iPhone の端末資格は受け付けない。資格が無ければ無効、違えば `401`。家の認証済み要求以外からは写真の口を使えない。応答はすべて `no-store`。
+
+| 要求 | 本文 | 成功 |
+| --- | --- | --- |
+| `GET /v1/house/avatar-photo` | なし | `200`、`AvatarPhotoBackendView` |
+| `POST /v1/house/avatar-photo/picture` | `AvatarPictureQuery` | `200`、`AvatarPhotoBackendOffer`。候補がなければ進捗 |
+| `GET /v1/house/avatar-photo/media/<kind>/<id>` | なし | `200`、PNG。`kind` は `outfit`・`pose`・`picture` |
+| `POST /v1/house/avatar-photo/validate` | `AvatarPictureUse` | `204`。現在写せる絵・構図であることを確認 |
+| `POST /v1/house/avatar-photo/used` | `AvatarPhotoMarkUsed` | `204`。家が確認した撮影結果を反映 |
+| `POST /v1/house/avatar-photo/discard` | `AvatarPictureUse` | `204`。表示中の絵全体を破棄 |
+| `POST /v1/house/avatar-photo/retry` | `AvatarPhotoSelection` | `202`。撮影用の足りない枠を再試行 |
+
+- 本文が不正なら `400`、対応や画像が無ければ `404`、`used` 以外の撮影操作で服が未選択、起きていない、絵・気分・構図が変わった場合は `409`（`no-outfit`・`photo-stale`）。同じ破棄の再送で候補が既になければ `204`。使用済みの通知は絵 ID がまだ使用可能なら印を付け、すでに使用済み、破棄済みまたは退役していれば `204` で何もしない。撮影後の通知を今の服、気分、眠りで棄却しない。
+- メディア ID は推測困難な値で、配るのは現在の服の見本、現在見せられる指名ポーズの見本または現在の絵の構図。`picture` は住人が起きていて服と気分が合うものに限る。ID をパスとして使わず、登録済み参照と一致する画像だけを返す。本文や画像の提供元の URL は同期に載せない。
+- receivers の取り込み口の socket に `GET /v1/plugins/avatar-photo` を足す。`200` の `HouseAvatarPhotoSync` を家との同期に使う。変更は古い順で一度に 20 件まで。家の応答で受領を確認したら同じ socket の `POST /v1/plugins/avatar-photo/ack` に `HouseAvatarPhotoSyncAck` を渡す（`204`、不正なら `400`、未対応なら `404`）。未受領の着替えは 24 時間で期限切れ。同期の `revision` は再起動で新しくし、カメラ・服の表示を変える状態が変わるたびに変える。
+- 描画ワーカー専用の Unix socket の `GET /v1/draw/next` で一件の `AvatarDrawClaim` を渡す（`200`、空なら `204`）。完了は同じ socket の `PUT /v1/draw/<id>/<attempt>` へ `AvatarDrawResult`（`204`）。画像文字列は標準 Base64 の PNG。本文の上限は 17 MiB。不正な形は `400`、上限超過は `413`、未知の仕事は `404`、失効済みの試行は `409`。同じ試行の成功の再送は再登録しない。リースは 5 分。失効または再起動で回収し、不完全な絵は配らない。
+- backend は固定の姿・服・ポーズ・表情の設定を検証して組み、描画先・認証・ファイルのパス・実行するコマンドを記憶から取らない。通常枠には画像に付ける九種の顔とタグの対応を置く。気分を問わないポーズの文に表情タグを足さない。ワーカーは灰色背景で一人の全身を描き、`isnet-anime` のマスクで透明部分・前景の量と領域・枠の見切れを検査し、意図した切り口を除いて切り出しも検査する。背景色だけで抜かない。試作の閾値は別 seed・別の服と住人を使って調整する。提示には顔や向き、服の透け、接地した影の完全な検査を約束しない。
+- 接続先では生成要求の設定復元を有効にし、サーバー保存を止める。最初の版は `txt2img` とローカルの切り出しを使い、`alwayson_scripts` と `txt2img --hires-fix` に依存しない。別段の `hires` を足す場合も同じ復元と検査を適用する。共有先ではバックグラウンド生成を全配置で同時に一要求に抑え、対話の描画を追い越して連続で送らない。Pod 内のロックでは共有先へのほかの要求を止められないため、共有先の待ち行列で保証できない間は専用の生成先でだけ有効にする。
 
 ## 状態
 
@@ -240,7 +328,7 @@ backend は A2A の成果画像（[ADR-0047](adr/0047-exchange-images-over-a2a.m
 
 [ADR-0070](adr/0070-a-mood-she-sets-that-lasts.md) の気分は、`mood` ツールが保存した最後の文である。眠り、セッションの切り替え、backend の再起動をまたいで続く。返事の表情や眠気、眠りの状態には影響しない。
 
-runner と UI は `AgentStatus.mood` で現在の文を読む。heartbeat と `wake` には列に入れた時点の文が残る。metrics には出さない。
+runner と UI は `AgentStatus.mood` と任意の `mood_face` で現在の文と顔を読む。[ADR-0093](adr/0093-pair-the-persistent-mood-with-a-face.md) の顔は `sleepiness.mood_face` に文と同時に書き、未設定・旧版からの更新で顔の指定がない場合は `NULL` として応答から省く。heartbeat と `wake` には列に入れた時点の状態が残る。metrics には出さない。
 
 スキーマ 19 は既存の `sleepiness` の 1 行に、空を許す `mood` 列を足す。既存の状態は変えない。スキーマを戻す移行はなく、旧版の backend は移行後のデータベースを開けない。
 

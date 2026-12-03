@@ -128,7 +128,7 @@ export type JobEventRequest = FromAgent & { id: string; summary: string; payload
 export type SleepRequest = FromAgent & { wake_at: string };
 export type SleepResponse = { wake_at: string; duration_seconds: number; clamped: boolean };
 
-export type MoodRequest = FromAgent & { mood: string };
+export type MoodRequest = FromAgent & { mood: string; mood_face?: import("./house.ts").HouseExpression };
 
 /** One image of a reply, as the runner read it from a file in the sandbox. */
 export type ReplyImageUpload = {

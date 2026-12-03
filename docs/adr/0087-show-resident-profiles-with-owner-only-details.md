@@ -24,6 +24,8 @@
 
 ## Related ADRs
 
+- Related: [ADR-0093 住人が決める気分の文に顔を添える](0093-pair-the-persistent-mood-with-a-face.md)、[ADR-0097 家は本人と同じ会話の住人をカメラに届ける](0097-serve-resident-photo-overlays-through-the-house.md)（最後の発言の顔は残し、気分の文に専用の顔を添える。いまの服はオーナーにだけ見せる）。
+
 - Superseded by（一部）: [ADR-0088 出かけている本人の居場所を本人のエージェントに伝える](0088-share-the-owners-location-while-away.md)（Decision のうち、人のプロフィールの項目と、エージェント用 API に項目を加えない点）。
 - Superseded by（一部）: [ADR-0089 本人とエージェントが出かけているときは一緒にいられる](0089-let-agents-go-out-with-their-owner.md)（Decision のうち、出かけている一覧とエージェント用 API に一緒にいる関係を見せる範囲）。
 - Supersedes（一部）: [ADR-0075 家では住人は多くても 1 つの部屋にいて、部屋の発言は同じ部屋の起きている住人のターンを始める](0075-rooms-where-speech-starts-turns-of-awake-residents.md) の Decision 項 6（様子を見せるのは、部屋にいる住人だけ）のうち、人の画面で外出中の様子を見せる範囲。
