@@ -125,15 +125,15 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 - 服かポーズを消す操作は、その見本のファイルも同じコミットで消す。
 - 書いたファイルは backend の UID と記憶の共有グループで、`0660` にする。`avatar/wardrobe/` と `avatar/poses/` のディレクトリは `rwxrwsr-x` にする。sandbox のエージェントが読み書きできる。
 - コミットに失敗したら `500` で答え、操作の書き込みだけを戻す。間に手編集が入って区別できない場合は上書きしない。status、描き手、着替えの変更一覧には確定前の状態を出さない。
-- 操作が済むたびに、status のいまの服（`AgentStatus.outfit`）を読み直し、描き手の `rev` を 1 増やす（[sandbox-api.md の「描き手」](sandbox-api.md#描き手)）。`/memory` のコミットが `avatar/` を変えたとき（エージェントが手で直したとき）も同じである。
-- backend は、たんすとポーズの案の中身を SQLite に持たない。status のいまの服は、確定済みの `wardrobe.yaml` から読んでメモリに持つ。読めなければ `null` である。
-- [着替えの変更一覧](sandbox-api.md#着替えの変更一覧)は、記憶の確定履歴にある着用 ID の変化ごとに作る。初回移行や服なしへの変更は除く。1 件は確定コミットに結び付く再読可能な ID、確定時刻、変更後の服の名前と ID を持つ。描き手も見本も必要としない。
+- 操作が確定したら、[確定済みのアバターの状態](#いまの服)を更新し、描き手の `rev` を 1 増やす（[sandbox-api.md の「描き手」](sandbox-api.md#描き手)）。`/memory` のコミットが `avatar/` を変えたときも同じである。
+- backend は、たんすとポーズの案の中身を SQLite に持たない。
+- [着替えの変更一覧](events.md#着替えの変更一覧)は、記憶の確定履歴にある着用 ID の変化ごとに作る。初回移行や服なしへの変更は除く。1 件は確定コミットに結び付く再読可能な ID、確定時刻、変更後の服の名前と ID を持つ。描き手も見本も必要としない。
 
 ### 試し描き
 
 - オーナーが頼んだ試し描きは、backend がメモリに持ち、描き手が取りにくる。永続にしない。backend の再起動で消える。
 - 同時に持つ試し描きは 1 件である。新しい頼みは、済んでいない前の頼みを取り消す。
-- 依頼の時点で、服・ポーズの案・顔・姿の入力を固定する。届いた結果が依頼の入力と違うか、確定済みの姿・服が変わった場合は結果を採らない。別の服で描き直さない。
+- 依頼の時点で、服・ポーズの案・顔・姿の入力を固定する。顔は [UI API の規則](ui-api.md#試し描き)で選び、`PoseTrialOrder.source.face` に含める。描き手は今の気分から選び直さない。届いた結果が依頼の入力と違うか、確定済みの姿・服が変わった場合は結果を採らない。別の服で描き直さない。
 - 描けた画像（透過の WebP と、見本にする WebP）は `PENELOPE_ASSETS_DIR` の下の `trials/` に置く。描けてから 30 分たったとき、次の試し描きが来たとき、そのポーズが足されたとき、起動のときに消す。
 - 最後に描き手が `GET /v1/drawer/work` を呼んでから 2 分たっていれば、描き手がいないものとして、新しい頼みを `503`（`drawer-unavailable`）で断る。
 
@@ -288,7 +288,7 @@ runner と UI は `AgentStatus.mood` で現在の文を読む。heartbeat と `w
 
 [ADR-0092](adr/0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md) のいまの服は、`/memory/avatar/wardrobe.yaml` の `wearing` が指す服である。runner、UI、receivers のプラグインは `AgentStatus.outfit`（`{id, name}` か `null`）で読む。`avatar_revision` は同じ確定済みスナップショットの Git の `avatar/` ツリー ID（無ければ `null`）。家への同期と描き手の入力の照合に使う。heartbeat と `wake` には列に入れた時点の値が残る。metrics には出さない。
 
-backend は、起動のとき、たんすとポーズの案の操作の後、`/memory` のコミットが `avatar/` を変えた後に、作業ツリーの `wardrobe.yaml` を読み直す。たんすが無い、読めない、`wearing` が指す服が無いときは `null` である。
+backend は、起動のときと `/memory` のコミットが `avatar/` を変えたときに、その確定コミットの `avatar/` ツリーから `outfit`・`avatar_revision`・`wardrobe_view` を組み立て、1 組として置き換える。status も取り込み口の[写真用 status](events.md#receivers-のプラグイン用の口)もこの組から読む。作業ツリー、index、描き手の報告は出所にしない。たんすが無い、読めない、`wearing` が指す服が無いときは `outfit: null`。入力を確定できないときは `wardrobe_view: null` にし、以前の一覧を流用しない。描き手は同じツリー ID から描画入力を読む。
 
 ## heartbeat
 

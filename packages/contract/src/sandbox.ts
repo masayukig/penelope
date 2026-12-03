@@ -4,7 +4,7 @@
 import type { AnswerVia, Delivery, PresenceNotes, Source } from "./events.ts";
 import type { HouseExpression } from "./house.ts";
 import type { AgentStatus, ContextUsage } from "./status.ts";
-import type { Framed, Outfit, OutfitChange, OutfitRef, Pose, PoseDraft, PoseSketch, Sampled, StandingSource } from "./wardrobe.ts";
+import type { Framed, Outfit, OutfitRef, Pose, PoseDraft, PoseSketch, Sampled, StandingSource } from "./wardrobe.ts";
 
 /** Which agent is calling. The main agent is `main`; a sub-agent's is the name its parent gives it. */
 export type AgentId = "main" | (string & {});
@@ -268,7 +268,6 @@ export type A2AReplyResponse = { task_id: string; state: A2ATaskState };
 
 /** `GET /v1/wardrobe?agent=main`. */
 export type WardrobeResponse = { wearing: string | null; outfits: Sampled<Outfit>[]; poses: Sampled<Pose>[] };
-export type OutfitChangesPage = { through: string; changes: OutfitChange[]; next?: string };
 /** `POST /v1/wardrobe/outfits`. Without `id` the backend gives one. `wear` puts it on at once. */
 export type OutfitAddRequest = FromAgent & Omit<Outfit, "id"> & { id?: string; wear?: boolean };
 /** `PUT /v1/wardrobe/wearing`. */

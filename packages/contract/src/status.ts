@@ -1,4 +1,4 @@
-import type { HouseExpression } from "./house.ts";
+import type { HouseExpression, HousePhotoStatus } from "./house.ts";
 import type { OutfitRef } from "./wardrobe.ts";
 
 export type ContextUsage = {
@@ -26,3 +26,5 @@ export type AgentStatus = {
 };
 
 export type ReceiverStatus = AgentStatus & { activity?: AgentActivity };
+export type ReceiverPhotoStatus = ReceiverStatus & HousePhotoStatus;
+export const RECEIVER_PHOTO_STATUS_MAX_BYTES = 25 * 1024;

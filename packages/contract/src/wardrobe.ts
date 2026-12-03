@@ -41,7 +41,7 @@ export type PoseAuthor = "self" | "owner";
  * drawn without a face's tags and fits every mood; any other pose is drawn
  * with the mood's face, for the listed moods or, without a list, for all.
  */
-export type PoseMoods = { faceless: true; moods?: never } | { faceless?: false; moods?: HouseExpression[] };
+export type PoseMoods = { faceless: true; moods?: never } | { faceless?: false; moods?: [HouseExpression, ...HouseExpression[]] };
 
 /** What one drawing of a pose needs. */
 export type PoseSketch = { prompt: string; full_only?: boolean; shape?: PoseShape } & PoseMoods;

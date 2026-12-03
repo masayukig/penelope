@@ -347,17 +347,13 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 | `409` | `wardrobe-dirty` | 書き込み対象の一覧か見本に、確定していない手編集がある |
 | `500` | — | 書けない、またはコミットに失敗した |
 
-## 着替えの変更一覧
-
-`GET /v1/wardrobe/changes?agent=main` は `200` と `OutfitChangesPage`（`{through, changes, next?}`）。`after` を省くと今の確定済みカーソルだけを `through` に返す（`changes: []`）。`after` を指定すると、その位置の後から `through` までの着替え（`OutfitChange`、古い順、最大 50 件）を返す。続きがあれば `next` を次の `after` に、元の `through` を同名のクエリに渡す。カーソルは不透明であり、前後関係をたどれない場合は `409`（`outfit-cursor-lost`）、不正な引数は `400`。確定済みの変更は、24 時間の範囲で同じ ID と時刻で読める。形は `{id, occurred_at, outfit: {id, name}}`。認証はほかの sandbox 向けの口と同じである。
-
 ## 描き手
 
 [描き手](wardrobe.md#描き手)（[ADR-0096](adr/0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)）が backend の側の変化を待ち、試し描きを返す口である。在庫は[家の口](house.md#立ち絵の在庫)で扱い、backend は在庫を持たない。
 
 - `GET /v1/drawer/work?agent=main&after=<rev>&wait=<秒>` は `200` と `DrawerWork`（`{rev, avatar_revision, mood_face, trials}`）を返す。`rev` は、気分の顔、たんす、ポーズの案、見本、試し描きの頼みが変わるたびに増える整数で、backend のメモリに持つ。`after` が今の `rev` と同じなら、変わるまで `wait` 秒（上限 60）待ち、変わらなければ今の値を返す。`after` を省くか、今の `rev` と違えば、すぐ返す。backend が再起動して `rev` が小さくなっても、描き手はすぐに今の値を受け取る。
 - `avatar_revision` は status と同じ、確定済みの `avatar/` ツリー ID。`mood_face` は保存済みの気分の顔で、無ければ `null`。描き手は `null` を `neutral` として描く。
-- `trials` は、済んでいない試し描きの頼み（`{id, sketch, outfit, source}`）である。`sketch` は `PoseSketch`（`prompt`、`moods` か `faceless`、`full_only`、`shape`）。`outfit` と `source` は依頼時の入力を示す。今は多くても 1 件である。
+- `trials` は、済んでいない試し描きの頼み（`{id, sketch, outfit, source}`）である。`sketch` は `PoseSketch`（`prompt`、`moods` か `faceless`、`full_only`、`shape`）。`outfit` と `source` は依頼時の入力を示す。描く顔には `source.face` を使い、`mood_face` を使わない。今は多くても 1 件である。
 - `PUT /v1/drawer/trials/<id>` の body は `PoseTrialReport`。`{agent, state: "drawing"}` は描き始めたこと、`{agent, state: "failed"}` は描き直しの上限まで通らなかったこと、`{agent, state: "unavailable"}` は描画先か切り抜きが利用不能、`{agent, state: "stale"}` は依頼時の入力が揃わないことを知らせる。
 - 描けたら `{agent, state: "done", seconds, source, sample, full_only, images}` を送る。`seconds` は頼みを受けてから描けるまでの秒、`source` は実際に使った描画入力、`sample` は見本にする Base64 の WebP（512 KiB 以下）。`images` は Base64 の透過 WebP（1 枚 8 MiB 以下、各辺 2,048 px 以下）で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` である。
 - この報告口だけ JSON の本文上限を 34 MiB とする。3 枚で最大 24 MiB、見本 512 KiB を Base64 にしても収まる。超過は `413`。ほかの口の上限 16 MiB は変えない。
@@ -419,6 +415,7 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 | `mood` | 本体が決めた現在の気分。初回の設定前は `null` |
 | `mood_face` | 気分の顔。表情の 9 種の 1 つ。顔を添えずに決めた気分と、初回の設定前は `null` |
 | `outfit` | いまの服の `{id, name}`。たんすが無い、または読めなければ `null`（[backend.md の「いまの服」](backend.md#いまの服)） |
+| `avatar_revision` | `outfit` の出所と同じ確定済み `avatar/` の Git ツリー ID。ツリーが無ければ `null` |
 | `awake_seconds` | 実際に起きた時刻からの秒数。眠りの間は増えない |
 | `context` | 直近の本体の通常のターンのコンテキストを表す `{tokens, context_window}`。報告がなければ欄ごと省く |
 

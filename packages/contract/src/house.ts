@@ -233,12 +233,17 @@ export type HouseWakeRequest = { wake_at: string };
 export type HouseWakeAccepted = { expires_at: string };
 export type HouseWakeDelivery = HouseWakeRequest & HouseWakeAccepted & { id: string };
 
-export type HouseSyncStatus = HouseAgentStatus & { outfit?: OutfitRef | null; avatar_revision?: string | null };
+export type HousePhotoStatus = { outfit: OutfitRef | null } & (
+  | { avatar_revision: string; wardrobe_view: HouseWardrobeView }
+  | { avatar_revision: string | null; wardrobe_view: null }
+);
+type WithoutPhotoStatus = { outfit?: never; avatar_revision?: never; wardrobe_view?: never };
+export type HouseSyncStatus = HouseAgentStatus & (HousePhotoStatus | WithoutPhotoStatus);
 export const HOUSE_AVATAR_PHOTO_HEADER = "x-house-avatar-photo";
 export type HouseOutfitChange = OutfitChange & { context?: string };
-export type HouseSync = { status: HouseSyncStatus; ack?: string[] } & (
-  | { protocol?: 2; outfit_changes?: never }
-  | { protocol: 3; outfit_changes?: HouseOutfitChange[] }
+export type HouseSync = { ack?: string[] } & (
+  | { protocol?: 2 | 3; status: Omit<HouseAgentStatus, "mood_face"> & WithoutPhotoStatus; outfit_changes?: never }
+  | { protocol: 3; status: HouseSyncStatus; outfit_changes?: HouseOutfitChange[] }
 );
 export type HouseSyncResult = { house: HouseView; pending: HouseDelivery[] };
 export type HouseConversationSyncResult = {
@@ -246,14 +251,15 @@ export type HouseConversationSyncResult = {
   pending: HouseConversationDelivery[];
   location_pending?: HouseLocationDelivery[];
 } & (
-  | { protocol: 2; outing_pending?: never; wake_pending?: never; outfit_context?: never }
-  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery; outfit_context?: string }
+  | { protocol: 2; outing_pending?: never; wake_pending?: never; outfit_context?: never; missing_samples?: never }
+  | { protocol: 3; outing_pending?: HouseOutingDelivery[]; wake_pending?: HouseWakeDelivery; outfit_context?: string; missing_samples?: string[] }
 );
 
 // Standing pictures (ADR-0095, docs/house.md "立ち絵の在庫" and "カメラ").
 
 /** At most this many bytes in one image of a standing picture (8 MiB). */
 export const HOUSE_STANDING_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+export const HOUSE_STOCK_UPLOAD_MAX_BYTES = 34 * 1024 * 1024;
 /** At most this many pixels on a side of one image of a standing picture. */
 export const HOUSE_STANDING_IMAGE_MAX_SIDE = 2048;
 export const HOUSE_CAMERA_SHOT_MAX = 50;
@@ -292,13 +298,8 @@ export type HouseStockProgress = {
   items: { target: HouseStockTarget; state: "queued" | "drawing" | "failed"; eta_seconds?: number }[];
 };
 
-/**
- * `PUT /v1/agent/wardrobe`: the samples the profile and the camera show, by
- * SHA-256, and the poses the camera lists to call for.
- */
 export type HouseWardrobeView = {
-  avatar_revision: string;
-  outfit: { id: string; sample?: string } | null;
+  outfit_sample?: string;
   named_poses: (HousePoseRef & { full_only: boolean; sample?: string } & PoseMoods)[];
   source: {
     figure: string;
@@ -306,7 +307,6 @@ export type HouseWardrobeView = {
     poses: Record<string, { digest: string; named: boolean; full_only: boolean } & PoseMoods>;
   };
 };
-export type HouseWardrobeViewResult = { missing_samples: string[] };
 /** `PUT /v1/agent/wardrobe/samples/<sha256>`: a WebP in base64. */
 export type HouseSampleUpload = { data: string };
 
@@ -336,7 +336,7 @@ export type HouseCameraStand = {
   drawing: HouseDrawing;
 };
 /** `stand` is null for a resident with no wardrobe at the house. */
-export type HouseCameraResident = HouseActor & { kind: "agent"; stand: HouseCameraStand | null };
+export type HouseCameraResident = HouseActor & { kind: "agent"; status_valid_until: string; stand: HouseCameraStand | null };
 export type HouseCameraConversation = HouseConversationRef | HouseOutingConversationRef;
 export type HouseCamera = {
   conversation: HouseCameraConversation;
