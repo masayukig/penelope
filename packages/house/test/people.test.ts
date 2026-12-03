@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createECDH, createHash, generateKeyPairSync, hkdfSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -50,7 +50,7 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
     }, ...(otherOwner === undefined ? [] : [{ id: "ivy", name: "Ivy", service_account: "example/ivy", owner_login: otherOwner }])],
     people,
     ...(push ? { apns: push.config } : {}),
-    ...(database === ":memory:" ? {} : { stock: { dir: `${database}.stock` } }),
+    stock: { dir: `${database === ":memory:" ? databaseFile(t) : database}.stock` },
     web_dir: new URL("./web/", import.meta.url).pathname,
     auth: {
       gated_assertion: { issuer: "https://gate.example.com", jwks_url: "https://gate.example.com/jwks", public_url: "https://house.example.com" },
@@ -2087,6 +2087,31 @@ test("a house restart invalidates old outfit proofs without discarding recorded 
   assert.deepEqual(history.events.flatMap((event) => event.kind === "outfit" ? [event.outfit] : []), [coat]);
 });
 
+test("continuous sync records a new outfit change after the original proof's 24-hour boundary", async (t) => {
+  const house = await open(t);
+  const lee = await house.signIn();
+  await house.agent("/rooms/living/enter", "POST");
+  await photoSync(house);
+  house.advance(23 * 60 * 60_000);
+  const { context } = await photoSync(house);
+  house.advance(2 * 60 * 60_000);
+  const occurred_at = "2026-11-28T10:30:00.000Z";
+  await photoSync(house, [{ ...firstChange, occurred_at, context }], coat);
+  const history = await (await lee.call("/api/rooms/living/history?events=outfit")).json() as HouseRoomHistoryWithOutfit;
+  assert.deepEqual(history.events.flatMap((event) => event.kind === "outfit" ? [event.occurred_at] : []), [occurred_at]);
+});
+
+test("an outfit proof expires after 24 hours without sync even for a recent change", async (t) => {
+  const house = await open(t);
+  const lee = await house.signIn();
+  await house.agent("/rooms/living/enter", "POST");
+  const { context } = await photoSync(house);
+  house.advance(24 * 60 * 60_000);
+  await photoSync(house, [{ ...firstChange, occurred_at: "2026-11-28T09:59:00.000Z", context }], coat);
+  const history = await (await lee.call("/api/rooms/living/history?events=outfit")).json() as HouseRoomHistoryWithOutfit;
+  assert.deepEqual(history.events.map(({ kind }) => kind), ["enter"]);
+});
+
 test("an expired change is not recorded even with a fresh outfit proof", async (t) => {
   const house = await open(t);
   const lee = await house.signIn();
@@ -2135,28 +2160,29 @@ test("a malformed photo sync leaves the previous profile intact", async (t) => {
   assert.deepEqual(fernProfile(await lee.view())?.outfit, { ...knit, changed_at: outfitTime });
 });
 
+const sampleBytes = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA==", "base64");
+const sample = createHash("sha256").update(sampleBytes).digest("hex");
+const upload = `/wardrobe/samples/${sample}`;
+const sampleBody = { data: sampleBytes.toString("base64") };
+const wardrobeView: HouseWardrobeView = {
+  outfit_sample: sample, named_poses: [{ id: "wave", name: "Wave", full_only: false, sample }],
+  source: { figure: sample, outfits: { knit: sample }, poses: { wave: { digest: sample, named: true, full_only: false } } },
+};
+const sampleStatus = { ...awake, outfit: knit, avatar_revision: revision, wardrobe_view: wardrobeView };
+
 test("a synced outfit sample is requested, served under profile visibility, and retired with its reference", async (t) => {
-  const house = await open(t, databaseFile(t), undefined, { owner_login: "lee" });
+  const house = await open(t, undefined, undefined, { owner_login: "lee" });
   const lee = await house.signIn();
   const sam = await house.signIn("sam");
-  const bytes = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA==", "base64");
-  const sample = createHash("sha256").update(bytes).digest("hex");
-  const upload = `/wardrobe/samples/${sample}`;
   const path = `/api/agents/fern/samples/${sample}`;
-  const body = { data: bytes.toString("base64") };
-  const view: HouseWardrobeView = {
-    outfit_sample: sample, named_poses: [{ id: "wave", name: "Wave", full_only: false, sample }],
-    source: { figure: sample, outfits: { knit: sample }, poses: { wave: { digest: sample, named: true, full_only: false } } },
-  };
-  const status = { ...awake, outfit: knit, avatar_revision: revision, wardrobe_view: view };
-  assert.equal((await house.agent(upload, "PUT", body)).status, 409);
-  const response = await house.agent("/sync", "POST", { protocol: 3, status });
+  assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 409);
+  const response = await house.agent("/sync", "POST", { protocol: 3, status: sampleStatus });
   assert.deepEqual((await response.json() as HouseConversationSyncResult).missing_samples, [sample]);
   assert.equal(fernProfile(await lee.view())?.outfit?.sample, undefined);
-  assert.equal((await house.agent(upload, "PUT", body)).status, 204);
-  assert.equal((await house.agent(upload, "PUT", body)).status, 204);
+  assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 204);
+  assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 204);
   assert.equal(fernProfile(await lee.view())?.outfit?.sample, sample);
-  const synced = await house.agent("/sync", "POST", { protocol: 3, status });
+  const synced = await house.agent("/sync", "POST", { protocol: 3, status: sampleStatus });
   assert.deepEqual((await synced.json() as HouseConversationSyncResult).missing_samples, []);
   assert.equal((await sam.call(path)).status, 404);
   await house.agent("/rooms/living/enter", "POST");
@@ -2164,11 +2190,59 @@ test("a synced outfit sample is requested, served under profile visibility, and 
   assert.equal(image.status, 200);
   assert.equal(image.headers.get("content-type"), "image/webp");
   assert.equal(image.headers.get("cache-control"), "no-store");
-  assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
-  await photoSync(house, undefined, knit);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), sampleBytes);
+  const wardrobe_view = { named_poses: [], source: { ...wardrobeView.source, poses: {} } };
+  const retired = await house.agent("/sync", "POST", { protocol: 3, status: { ...sampleStatus, wardrobe_view } });
+  assert.deepEqual((await retired.json() as HouseConversationSyncResult).missing_samples, []);
   assert.equal((await lee.call(path)).status, 404);
-  assert.equal((await house.agent(upload, "PUT", body)).status, 409);
+  assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 409);
 });
+
+for (const [label, status] of [
+  ["a null wardrobe view", { ...sampleStatus, wardrobe_view: null }],
+  ["the protocol 3 capability probe without photo fields", awake],
+] as const) {
+  test(`${label} hides the current sample without discarding the stored image`, async (t) => {
+    const house = await open(t, undefined, undefined, { owner_login: "lee" });
+    const lee = await house.signIn();
+    await house.agent("/sync", "POST", { protocol: 3, status: sampleStatus });
+    assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 204);
+
+    const temporary = await house.agent("/sync", "POST", { protocol: 3, status });
+    assert.equal(temporary.headers.get("x-house-avatar-photo"), "1");
+    assert.equal((await temporary.json() as HouseConversationSyncResult).missing_samples, undefined);
+    assert.equal(fernProfile(await lee.view())?.outfit?.sample, undefined);
+    assert.equal((await house.agent(upload, "PUT", sampleBody)).status, 409);
+
+    const restored = await house.agent("/sync", "POST", { protocol: 3, status: sampleStatus });
+    assert.deepEqual((await restored.json() as HouseConversationSyncResult).missing_samples, []);
+    const image = await lee.call(`/api/agents/fern/samples/${sample}`);
+    assert.equal(image.status, 200);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), sampleBytes);
+  });
+}
+
+test("startup removes wardrobe data for residents who lost their owner or were removed", async (t) => {
+  const file = databaseFile(t);
+  const house = await open(t, file, undefined, { owner_login: "lee", otherOwner: "sam" });
+  for (const resident of ["fern", "ivy"]) {
+    const headers = { "x-test-agent": resident };
+    await house.request("/v1/agent/sync", headers, "POST", { protocol: 3, status: sampleStatus });
+    assert.equal((await house.request(`/v1/agent${upload}`, headers, "PUT", sampleBody)).status, 204);
+  }
+  await house.close();
+
+  await open(t, file);
+  assert.deepEqual(readdirSync(join(`${file}.stock`, "samples")), []);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT subject FROM wardrobe_samples").all(), []);
+    assert.deepEqual(db.prepare("SELECT subject FROM agent_wardrobes").all(), []);
+  } finally {
+    db.close();
+  }
+});
+
 const owned = { owner_login: "Lee" };
 const directPath = "/api/dms/fern";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jW2kAAAAASUVORK5CYII=";
