@@ -1,7 +1,7 @@
 # 0095. 立ち絵は使い切りの在庫として家が持ち、そのエージェントのオーナーにだけ配る
 
 - Date: 2026-12-03
-- Status: Accepted
+- Status: Accepted（一部を [ADR-0098](0098-draw-one-time-stock-orders-after-replenishment.md) で置き換え）
 
 ## Context
 
@@ -97,6 +97,8 @@
 - Related: [ADR-0094 ポーズの案は 1 つの一覧で育て、たんすとポーズの案を書くのは backend だけにする](0094-grow-poses-in-one-list-written-by-the-backend.md)
 - Related: [ADR-0096 立ち絵は sandbox の描き手がモデルを回さずに描き、在るべき在庫に近づける](0096-draw-standing-pictures-in-the-sandbox-without-the-model.md)
 - Related: [ADR-0097 カメラは家から立ち絵を受け取り、撮った絵と捨てた絵を家に知らせる](0097-serve-the-camera-from-the-house.md)
+- Superseded by（一部）: [ADR-0098 家は立ち絵の一回限りの注文を持ち、描き手は自動補充の後で描く](0098-draw-one-time-stock-orders-after-replenishment.md)（Decision 項 2（在るべき在庫は、いまの服といまの気分から決まる）のうち、いまの服の分だけ描き足す点。）
+- Related: [ADR-0100 オーナーは家で立ち絵の在庫を見て片付ける](0100-show-stock-to-the-owner-in-the-house.md)（全服の在庫をオーナーが確認し、絵を捨てる。）
 
 ## References
 
