@@ -49,6 +49,9 @@ export type Event = {
   payload: unknown;
 };
 
+export const PENELOPE_EVENT_CARRY_HEADER = "x-penelope-event-carry";
+export type IntakeEvent = Event | (Omit<Event, "delivery" | "answer_via"> & { delivery: "carry"; answer_via?: never });
+
 /**
  * One line of /sources/<source>[/<stream>]/<YYYY-MM-DD>.jsonl: the envelope's
  * fields beside the payload, which is written as it came.
