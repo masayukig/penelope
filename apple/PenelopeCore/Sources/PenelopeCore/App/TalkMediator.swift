@@ -16,6 +16,7 @@ struct TalkMediator {
                 state.talk.logs[ref]?.older = nil
                 state.talk.logs[ref]?.submittedRead = nil
                 state.talk.logs[ref]?.failedRead = nil
+                state.talk.logs[ref]?.cancelReactionEdits()
             }
             state.talk.media = state.talk.media.filter { key, value in
                 if case .sample = key { return false }
@@ -33,8 +34,10 @@ struct TalkMediator {
         case .settingsOpened:
             state.talk.pendingResidentWidget = nil
             state.talk.profile = nil
+            state.talk.reactionSheet = nil
         case .movedToBackground:
             state.talk.pendingResidentWidget = nil
+            state.talk.reactionSheet = nil
         case .movementNoticeDismissed:
             state.talk.movementNotice = nil
         case .rowsVisible(let ref, let ids) where state.talk.selected == ref:
@@ -121,6 +124,45 @@ struct TalkMediator {
             state.talk.imageShown = id
         case .openWebLink(let url):
             if WebLink.url(url.absoluteString) != nil { effects.append(.openWebLink(url)) }
+        case .toggleReaction(let ref, let id, let emoji):
+            changeReaction(ref, id: id, emoji: emoji)
+        case .retryReaction(let ref, let id):
+            if let retry = state.talk.logs[ref]?.reactionEdits[id]?.failure?.retry {
+                changeReaction(ref, id: id, emoji: retry.emoji, wanted: retry.adding)
+            }
+        case .dismissReactionFailure(let ref, let id):
+            if state.talk.selected == ref, var edits = state.talk.logs[ref]?.reactionEdits[id] {
+                edits.failure = nil
+                state.talk.logs[ref]?.saveReactions(edits, for: id)
+            }
+        case .reactionEchoExpired(let ref, let id, let emoji, let ticket):
+            if var edits = state.talk.logs[ref]?.reactionEdits[id], let change = edits.changes[emoji],
+                change.ticket == ticket, change.phase == .awaitingEcho {
+                edits.changes[emoji] = nil
+                state.talk.logs[ref]?.saveReactions(edits, for: id)
+            }
+        case .reactionPickerOpened(let ref, let id):
+            if canReact(ref, id: id) { state.talk.reactionSheet = .picker(id: id, query: "") }
+        case .reactionPeopleOpened(let ref, let id, let emoji):
+            if state.talk.selected == ref, state.talk.logs[ref]?.rows[id]?.kind == .speech {
+                state.talk.reactionSheet = .people(id: id, emoji: emoji)
+            }
+        case .reactionQueryChanged(let query):
+            if case .picker(let id, _) = state.talk.reactionSheet {
+                state.talk.reactionSheet = .picker(id: id, query: query)
+            }
+        case .reactionSheetClosed:
+            state.talk.reactionSheet = nil
+        case .copySpeech(let ref, let id):
+            if state.talk.selected == ref, let row = state.talk.logs[ref]?.rows[id], row.kind == .speech,
+                let text = row.text, !text.isEmpty {
+                effects.append(.copyText(text))
+            }
+        case .streamMessage(state.generation, .ready) where state.connection != nil && state.connection != previous.connection:
+            for ref in state.talk.logs.keys { state.talk.logs[ref]?.resetReactions() }
+        case .streamMessage(state.generation, .reaction(let update)) where state.connection != nil:
+            guard state.snapshot?.contains(update.conversation) == true else { break }
+            state.talk.logs[update.conversation, default: ConversationLog()].merge(update)
         case .streamMessage(let generation, .conversation(let event)) where generation == state.generation && state.connection != nil:
             guard let ref = event.conversation, state.snapshot?.contains(event) == true else { break }
             var log = state.talk.logs[ref, default: ConversationLog()]
@@ -149,7 +191,12 @@ struct TalkMediator {
             }
             openResidentWidget()
         }
-        if let ref = state.talk.selected, state.snapshot?.contains(ref) != true { show(nil) }
+        if let ref = state.talk.selected {
+            if state.snapshot?.contains(ref) != true { show(nil) }
+            if case .picker = state.talk.reactionSheet, state.snapshot?.permitsReactionChanges(in: ref) != true {
+                state.talk.reactionSheet = nil
+            }
+        }
         if state.talk.selected == .outing, state.snapshot?.outingOpen != true, state.talk.showingResidents {
             state.talk.showingResidents = false
             state.talk.profile = nil
@@ -216,6 +263,7 @@ struct TalkMediator {
         state.talk.visibleRows = []
         state.talk.showingResidents = false
         state.talk.imageShown = nil
+        state.talk.reactionSheet = nil
         state.talk.media = state.talk.media.filter { if case .avatar = $0.key { return true }; return false }
         state.talk.movementNotice = nil
     }
@@ -326,7 +374,10 @@ struct TalkMediator {
         let generation = state.generation
         switch log.sync {
         case .current(generation), .fetching(generation, _, _), .failed(generation, _, _): return
-        default: fetch(ref, before: nil, target: log.through ?? log.rows.values.map(\.seq).min())
+        default:
+            let reach = log.through ?? log.rows.values.map(\.seq).min()
+            let stale = log.rows.values.lazy.filter { $0.reactions != nil && $0.reactionVersion == nil }.map(\.seq).min()
+            fetch(ref, before: nil, target: [reach, stale].compactMap { $0 }.min())
         }
     }
 
@@ -348,7 +399,7 @@ struct TalkMediator {
             let through = log.through
             let owner = state.snapshot?.you.id
             for event in page.events {
-                log.merge(event, scrollForSpeechBy: through.map { event.seq > $0 } == true ? owner : nil)
+                log.merge(event, scrollForSpeechBy: through.map { event.seq > $0 } == true ? owner : nil, fromHistory: true)
             }
             let oldest = page.events.map(\.seq).min()
             if existingOldest == nil || (oldest ?? Int.max) <= (existingOldest ?? Int.max) { log.before = page.before }
@@ -362,7 +413,7 @@ struct TalkMediator {
         case .current(state.generation) where log.older != nil && log.older == before:
             log.older = nil
             if case .history(let page) = result {
-                page.events.forEach { log.merge($0) }
+                page.events.forEach { log.merge($0, fromHistory: true) }
                 log.before = page.before
             } else {
                 log.olderFailed = true
@@ -424,6 +475,8 @@ struct TalkMediator {
                 if case .enter = operation { entering = true } else { entering = false }
                 state.talk.movementNotice = .failed(entering: entering, reason: reason)
             }
+        case .reaction(let ref, let id, let emoji, let adding):
+            finishReaction(ref, id: id, emoji: emoji, adding: adding, result: result)
         case .read(let ref, let id):
             guard var log = state.talk.logs[ref], log.submittedRead == id else { return }
             log.submittedRead = nil
@@ -452,6 +505,69 @@ struct TalkMediator {
         case .view, .say, .locationReads, .locationPresence, .wake, .cameraView, .cameraImage,
             .cameraShot, .cameraDiscard, .cameraRetry: break
         }
+    }
+
+    private func canReact(_ ref: ConversationRef, id: String) -> Bool {
+        state.talk.selected == ref && canChangeReaction(ref, id: id)
+    }
+
+    private func canChangeReaction(_ ref: ConversationRef, id: String) -> Bool {
+        guard state.connection != nil, !state.inBackground, state.snapshot?.permitsReactionChanges(in: ref) == true,
+            let row = state.talk.logs[ref]?.rows[id] else { return false }
+        return row.kind == .speech && row.reactionVersion != nil
+    }
+
+    private mutating func changeReaction(_ ref: ConversationRef, id: String, emoji: String, wanted: Bool? = nil) {
+        guard canReact(ref, id: id), EmojiNames.characters[emoji] != nil, let you = state.snapshot?.you,
+            let log = state.talk.logs[ref], let row = log.rows[id] else { return }
+        var edits = log.reactionEdits[id] ?? ReactionEdits()
+        let mine = Set(edits.shown(row.reactions ?? [], you: you).lazy.filter(\.mine).map(\.emoji))
+        let adding = wanted ?? !mine.contains(emoji)
+        guard !adding || mine.contains(emoji) || mine.count < ReactionEdits.maximumPerSpeech else { return }
+        edits.failure = nil
+        if let pending = edits.changes[emoji], pending.phase != .awaitingEcho {
+            edits.changes[emoji]?.wanted = adding
+        } else {
+            edits.changes[emoji] = sendReaction(ref, id: id, emoji: emoji, adding: adding,
+                unseenOpposite: edits.changes[emoji]?.sent == !adding)
+        }
+        if case .picker(id, _) = state.talk.reactionSheet { state.talk.reactionSheet = nil }
+        state.talk.logs[ref]?.saveReactions(edits, for: id)
+    }
+
+    private mutating func sendReaction(_ ref: ConversationRef, id: String, emoji: String, adding: Bool,
+        unseenOpposite: Bool) -> ReactionEdits.Change {
+        state.nextReactionTicket += 1
+        request(.reaction(ref, id, emoji, adding: adding))
+        return .init(ticket: state.nextReactionTicket, sent: adding, wanted: adding, unseenOpposite: unseenOpposite)
+    }
+
+    private mutating func finishReaction(_ ref: ConversationRef, id: String, emoji: String, adding: Bool, result: HouseRequestResult) {
+        guard let log = state.talk.logs[ref], let row = log.rows[id], var edits = log.reactionEdits[id],
+            var change = edits.changes[emoji], change.sent == adding, change.phase != .awaitingEcho else { return }
+        if result == .done, adding {
+            state.reactionUsage = Array((state.reactionUsage + [EmojiNames.representative(emoji)]).suffix(100))
+            effects.append(.saveReactionUsage(state.reactionUsage))
+        }
+        edits.changes[emoji] = nil
+        if change.wanted != adding {
+            if canChangeReaction(ref, id: id) {
+                edits.changes[emoji] = sendReaction(ref, id: id, emoji: emoji, adding: change.wanted,
+                    unseenOpposite: result == .done && change.phase != .echoed)
+            }
+        } else {
+            switch result {
+            case .done where change.phase != .echoed && (change.unseenOpposite || row.hasOwnReaction(emoji) != adding):
+                change.phase = .awaitingEcho
+                edits.changes[emoji] = change
+                effects.append(.waitForReactionEcho(ref, id, emoji, ticket: change.ticket))
+            case .done: break
+            case .failed(409, "reaction-limit"): edits.failure = .limit
+            case .failed(404, _): edits.failure = .gone
+            default: edits.failure = .refused(emoji: emoji, adding: adding)
+            }
+        }
+        state.talk.logs[ref]?.saveReactions(edits, for: id)
     }
 
     private mutating func markVisibleRead(retry: Bool) {
