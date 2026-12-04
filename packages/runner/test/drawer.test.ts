@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { DrawerWork, HouseStock, HouseStockUpload } from "@penelope/contract";
+import type { DrawerWork, HouseStock, HouseStockOrder, HouseStockProgressWithOrders, HouseStockUpload, HouseStockWithOrders } from "@penelope/contract";
 
 import { Drawer, type DrawInput } from "../src/drawer.ts";
 
@@ -102,6 +102,48 @@ function setup(t: TestContext) {
     },
   };
   return rig;
+}
+
+const tomorrow = "wearing: coat\noutfits: [{id: coat, name: Coat, prompt: example coat}, {id: raincoat, name: Raincoat, prompt: example raincoat}]\n";
+const raincoatOrder: HouseStockOrder = {
+  id: "b1e7fd96-3ff9-4dcc-b872-11ed005cfe1d", outfit_id: "raincoat", face: "happy", pose_id: "wave",
+  count: 1, remaining: 1, created_at: "2027-01-01T00:00:00Z",
+};
+
+function withOrders(t: TestContext, orders: HouseStockOrder[], stocked = true) {
+  const rig = setup(t);
+  const stock: HouseStockWithOrders = Object.assign(rig.stock, { orders, stock_full: false });
+  const houseGet = rig.houseGet;
+  let polls = 0;
+  rig.houseGet = (wait) => {
+    if (wait && ++polls > 5) rig.stop.abort();
+    return houseGet(wait);
+  };
+  if (stocked) {
+    for (const [id, pose, prompt, slot] of [
+      ["one", "still", "stand still", "pool"], ["two", "still", "stand still", "pool"], ["three", "wave", "wave", "named"],
+    ] as const) {
+      stock.pictures.push({ id, outfit_id: "coat", face: "neutral", pose: { id: pose, name: pose }, slot, full_only: true,
+        source: { figure, outfit: digest("example coat"), pose: digest(prompt, null, false, true, "portrait"), face: "neutral" },
+        used: false, size: 1, created_at: "2027-01-01T00:00:00Z" });
+    }
+  }
+  writeFileSync(join(rig.memory, "avatar/wardrobe.yaml"), tomorrow);
+  for (const [dir, ids] of [["wardrobe", ["coat", "raincoat"]], ["poses", ["still", "wave"]]] as const) {
+    mkdirSync(join(rig.memory, "avatar", dir));
+    for (const id of ids) writeFileSync(join(rig.memory, "avatar", dir, `${id}.webp`), "sample");
+  }
+  rig.work.avatar_revision = rig.commit();
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) {
+      const { order_id } = JSON.parse(body) as HouseStockUpload;
+      const order = stock.orders.find(({ id }) => id === order_id);
+      if (order && --order.remaining === 0) stock.orders = stock.orders.filter(({ id }) => id !== order_id);
+    }
+    return write(path, body);
+  };
+  return { rig, stock };
 }
 
 const trial = {
@@ -321,4 +363,365 @@ test("an unavailable renderer backs off and the house shows unavailable until dr
   await rig.run();
   assert.deepEqual(attempts, [0, 30_000, 90_000]);
   assert.ok(rig.requests.some(({ path, body }) => path.endsWith("progress") && JSON.parse(body).state === "unavailable"));
+});
+
+test("a house without orders gets the legacy progress body", async (t) => {
+  const rig = setup(t);
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.endsWith("/progress")) rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  assert.deepEqual(Object.keys(JSON.parse(rig.requests[0]!.body)).sort(), ["items", "state"]);
+});
+
+test("replenishes before drawing eligible orders in received order for their requested clothes and face", async (t) => {
+  const second = { ...raincoatOrder, id: "c2e7fd96-3ff9-4dcc-b872-11ed005cfe1d", face: "sad" } as const;
+  const { rig } = withOrders(t, [{ ...raincoatOrder, id: "d3e7fd96-3ff9-4dcc-b872-11ed005cfe1d", outfit_id: "missing" }, { ...raincoatOrder }, second], false);
+  const write = rig.write;
+  const uploads: [string | undefined, string, string | null][] = [];
+  const inputs: [string, string | null][] = [];
+  rig.draw = async ({ outfit, source }) => {
+    inputs.push([outfit.prompt, source.face]);
+    return image;
+  };
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) {
+      const { order_id, outfit_id, face } = JSON.parse(body) as HouseStockUpload;
+      uploads.push([order_id, outfit_id, face]);
+      if (order_id === second.id) rig.stop.abort();
+    }
+    return write(path, body);
+  };
+  rig.onWait = () => rig.stop.abort();
+  await rig.run();
+  assert.deepEqual(uploads, [
+    [undefined, "coat", "neutral"], [undefined, "coat", "neutral"], [undefined, "coat", "neutral"],
+    [raincoatOrder.id, "raincoat", "happy"], [second.id, "raincoat", "sad"],
+  ]);
+  assert.deepEqual(inputs.slice(-2), [["example raincoat", "happy"], ["example raincoat", "sad"]]);
+});
+
+test("an order without a pose uses the compatible pose with fewer unused pictures", async (t) => {
+  const { pose_id: _pose, ...order } = raincoatOrder;
+  const { rig, stock } = withOrders(t, [order]);
+  writeFileSync(join(rig.memory, "avatar/poses.yaml"), baseFiles["poses.yaml"] + `
+  - {id: back, name: Back, prompt: facing away, faceless: true}
+  - {id: jump, name: Jump, prompt: jumping, moods: [happy]}
+`);
+  for (const id of ["back", "jump"]) writeFileSync(join(rig.memory, `avatar/poses/${id}.webp`), "sample");
+  rig.work.avatar_revision = rig.commit();
+  stock.pictures.push({ ...stock.pictures[0]!, id: "raincoat-one", outfit_id: "raincoat", face: "happy",
+    source: { ...stock.pictures[0]!.source, outfit: digest("example raincoat"), face: "happy" } });
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  const upload = JSON.parse(rig.requests.find(({ path }) => path.includes("pictures/"))!.body) as HouseStockUpload;
+  assert.equal(upload.pose.id, "jump");
+});
+
+test("an order draws only its remaining count even if matching unused pictures already exist", async (t) => {
+  const { rig, stock } = withOrders(t, [{ ...raincoatOrder, count: 3, remaining: 2 }]);
+  const wave = stock.pictures.find(({ pose }) => pose.id === "wave")!;
+  stock.pictures.push({ ...wave, id: "already-drawn", outfit_id: "raincoat", face: "happy",
+    source: { ...wave.source, outfit: digest("example raincoat"), face: "happy" } });
+  const houseGet = rig.houseGet;
+  rig.houseGet = (wait) => {
+    if (wait) rig.stop.abort();
+    return houseGet(wait);
+  };
+  await rig.run();
+  const orders = rig.requests.filter(({ path }) => path.includes("pictures/")).map(({ body }) => JSON.parse(body).order_id);
+  assert.deepEqual(orders, [raincoatOrder.id, raincoatOrder.id]);
+});
+
+test("an order for a faceless pose draws and uploads it without a face", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder, face: null, pose_id: "back" }]);
+  writeFileSync(join(rig.memory, "avatar/poses.yaml"), baseFiles["poses.yaml"] + "  - {id: back, name: Back, prompt: facing away, faceless: true}\n");
+  writeFileSync(join(rig.memory, "avatar/poses/back.webp"), "sample");
+  rig.work.avatar_revision = rig.commit();
+  let drawnFace: DrawInput["source"]["face"] | undefined;
+  rig.draw = async ({ source }) => {
+    drawnFace = source.face;
+    return image;
+  };
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  const upload = JSON.parse(rig.requests.find(({ path }) => path.includes("pictures/"))!.body) as HouseStockUpload;
+  assert.deepEqual([upload.pose.id, drawnFace, upload.face, upload.source.face], ["back", null, null, null]);
+});
+
+test("an order upload retried after a failed delivery keeps its ID and body", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder }]);
+  const write = rig.write;
+  const uploads: [string, string][] = [];
+  rig.write = (path, body) => {
+    if (!path.includes("pictures/")) return write(path, body);
+    uploads.push([path, body]);
+    if (uploads.length === 1) return new Response(null, { status: 502 });
+    rig.stop.abort();
+    return write(path, body);
+  };
+  rig.onWait = (ms) => { if (ms > 2000) rig.stop.abort(); };
+  await rig.run();
+  assert.equal(uploads.length, 2);
+  assert.equal(JSON.parse(uploads[0]![1]).order_id, raincoatOrder.id);
+  assert.deepEqual(uploads[1], uploads[0]);
+});
+
+for (const cancel of ["during drawing", "after a failed upload"] as const) {
+  test(`a cancellation ${cancel} discards the drawing before the next upload`, async (t) => {
+    const { rig, stock } = withOrders(t, [{ ...raincoatOrder }]);
+    const cancelOrder = () => { stock.orders = []; stock.rev++; };
+    const write = rig.write;
+    rig.draw = async () => {
+      if (cancel === "during drawing") cancelOrder();
+      return image;
+    };
+    rig.write = (path, body) => {
+      if (!path.includes("pictures/")) return write(path, body);
+      return new Response(null, { status: 502 });
+    };
+    let waits = 0;
+    rig.onWait = () => {
+      if (cancel === "after a failed upload" && ++waits === 1) cancelOrder();
+      else rig.stop.abort();
+    };
+    await rig.run();
+    const uploads = rig.requests.filter(({ path }) => path.includes("pictures/"));
+    assert.deepEqual(uploads.map(({ body }) => JSON.parse(body).order_id), cancel === "during drawing" ? [] : [raincoatOrder.id]);
+    assert.deepEqual(rig.draws, ["wave"]);
+  });
+}
+
+test("changing the worn outfit and mood during drawing does not invalidate an order", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder }]);
+  rig.draw = async () => {
+    writeFileSync(join(rig.memory, "avatar/wardrobe.yaml"), tomorrow.replace("wearing: coat", "wearing: raincoat"));
+    rig.work.avatar_revision = rig.commit();
+    rig.work.mood_face = "sad";
+    rig.work.rev++;
+    return image;
+  };
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  const upload = JSON.parse(rig.requests.find(({ path }) => path.includes("pictures/"))!.body) as HouseStockUpload;
+  assert.equal(upload.order_id, raincoatOrder.id);
+  assert.equal(upload.face, "happy");
+});
+
+test("a committed change to the ordered outfit replaces the pending picture before retry", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder }]);
+  const write = rig.write;
+  const uploads: { path: string; outfit: string }[] = [];
+  rig.write = (path, body) => {
+    if (!path.includes("pictures/")) return write(path, body);
+    uploads.push({ path, outfit: JSON.parse(body).source.outfit });
+    if (uploads.length === 1) return new Response(null, { status: 502 });
+    rig.stop.abort();
+    return write(path, body);
+  };
+  rig.onWait = () => {
+    writeFileSync(join(rig.memory, "avatar/wardrobe.yaml"), tomorrow.replace("example raincoat", "new raincoat"));
+    rig.work.avatar_revision = rig.commit();
+    rig.work.rev++;
+  };
+  await rig.run();
+  assert.deepEqual(uploads.map(({ outfit }) => outfit), [digest("example raincoat"), digest("new raincoat")]);
+  assert.notEqual(uploads[1]!.path, uploads[0]!.path);
+});
+
+test("stale-order discards the picture without delaying another eligible attempt", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder }]);
+  const write = rig.write;
+  const uploads: string[] = [];
+  rig.write = (path, body) => {
+    if (!path.includes("pictures/")) return write(path, body);
+    uploads.push(path);
+    if (uploads.length === 1) return Response.json({ error: "stale-order" }, { status: 409 });
+    rig.stop.abort();
+    return write(path, body);
+  };
+  rig.onWait = () => rig.stop.abort();
+  await rig.run();
+  assert.deepEqual(rig.draws, ["wave", "wave"]);
+  assert.notEqual(uploads[1], uploads[0]);
+});
+
+for (const state of ["idle", "unavailable"] as const) {
+  test(`an ${state} order-capable drawer reports its plan again while the house long poll is open`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { rig } = withOrders(t, state === "idle" ? [] : [{ ...raincoatOrder }]);
+    rig.draw = async () => { throw new Error("renderer offline"); };
+    const houseGet = rig.houseGet;
+    rig.houseGet = (wait) => {
+      if (wait) {
+        rig.advance(20_000);
+        t.mock.timers.tick(20_000);
+        rig.stop.abort();
+      }
+      return houseGet(wait);
+    };
+    await rig.run();
+    const reports: HouseStockProgressWithOrders[] = rig.requests.filter(({ path }) => path.endsWith("/progress")).map(({ body }) => JSON.parse(body));
+    const report = { state, avatar_revision: rig.work.avatar_revision, mood_face: "neutral", targets: { current_mood: 2, other_moods: 0, named: 1 },
+      items: state === "idle" ? [] : [{ target: { slot: "order", order_id: raincoatOrder.id }, state: "queued" }] };
+    assert.deepEqual(reports.slice(state === "idle" ? 0 : 1), [report, report]);
+  });
+}
+
+test("order progress puts drawing before queued work and failures last", async (t) => {
+  const { rig } = withOrders(t, [{ ...raincoatOrder }], false);
+  rig.draw = async ({ pose }) => {
+    if (pose.prompt === "stand still") return { rejected: "head-edge" };
+    rig.stop.abort();
+    return image;
+  };
+  await rig.run();
+  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgressWithOrders;
+  assert.deepEqual(report.items, [
+    { target: { slot: "named", pose_id: "wave" }, state: "drawing" },
+    { target: { slot: "order", order_id: raincoatOrder.id }, state: "queued" },
+    { target: { slot: "pool", face: "neutral" }, state: "failed" },
+  ]);
+});
+
+for (const failed of ["GET", "long poll"] as const) {
+  test(`a failed stock ${failed} stops progress until a successful stock read`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { rig } = withOrders(t, []);
+    const houseGet = rig.houseGet;
+    let phase: "online" | "polling" | "offline" | "recovered" = "online";
+    let canRecover = false;
+    rig.houseGet = (wait) => {
+      if (wait && phase === "online") {
+        if (failed === "GET") phase = "polling";
+        else {
+          phase = "offline";
+          return new Response(null, { status: 503 });
+        }
+      } else if (!wait && phase === "polling") {
+        phase = "offline";
+        return new Response(null, { status: 503 });
+      }
+      if (!wait && canRecover) phase = "recovered";
+      return houseGet(wait);
+    };
+    rig.onWait = () => {
+      if (phase !== "offline") return;
+      rig.advance(15_000);
+      t.mock.timers.tick(15_000);
+      canRecover = true;
+    };
+    const write = rig.write;
+    const reports: string[] = [];
+    rig.write = (path, body) => {
+      if (path.endsWith("/progress")) {
+        reports.push(phase);
+        if (phase === "recovered") rig.stop.abort();
+      }
+      return write(path, body);
+    };
+    await rig.run();
+    assert.deepEqual(reports, ["online", "recovered"]);
+  });
+}
+
+test("reconnection retries a failed progress PUT without deduplicating against the old connection", async (t) => {
+  const { rig } = withOrders(t, []);
+  let disconnected = false;
+  let reconnectedAt: number | undefined;
+  const houseGet = rig.houseGet;
+  rig.houseGet = (wait) => {
+    if (wait && !disconnected) {
+      disconnected = true;
+      return new Response(null, { status: 503 });
+    }
+    if (!wait && disconnected) reconnectedAt ??= rig.now();
+    return houseGet(wait);
+  };
+  const reports: { at: number; body: string }[] = [];
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.endsWith("/progress")) {
+      reports.push({ at: rig.now(), body });
+      if (reports.length === 2) return new Response(null, { status: 503 });
+      if (reports.length === 3) rig.stop.abort();
+    }
+    return write(path, body);
+  };
+  await rig.run();
+  assert.equal(reports.length, 3);
+  assert.equal(new Set(reports.map(({ body }) => body)).size, 1);
+  assert.equal(reports[1]!.at, reconnectedAt);
+  assert.ok(reports[2]!.at - reports[1]!.at < 15_000);
+});
+
+test("a faceless pool drawing moves to the new mood target before upload", async (t) => {
+  const { rig } = withOrders(t, []);
+  writeFileSync(join(rig.memory, "avatar/poses.yaml"), baseFiles["poses.yaml"].replace("stand still, full_only", "stand still, faceless: true, full_only"));
+  rig.work.avatar_revision = rig.commit();
+  rig.draw = async () => {
+    rig.work.mood_face = "happy";
+    rig.work.rev++;
+    return image;
+  };
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.includes("pictures/")) rig.stop.abort();
+    return write(path, body);
+  };
+  await rig.run();
+  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgressWithOrders;
+  assert.deepEqual(report.items.filter(({ state }) => state === "drawing"), [{ target: { slot: "pool", face: "happy" }, state: "drawing" }]);
+});
+
+test("progress does not advertise an avatar revision without a usable plan", async (t) => {
+  const { rig } = withOrders(t, []);
+  rmSync(join(rig.memory, "avatar/sdctl-params.yaml"));
+  rig.work.avatar_revision = rig.commit();
+  await rig.run();
+  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgressWithOrders;
+  assert.equal(report.avatar_revision, null);
+});
+
+test("progress omits queued orders when the house reports full stock", async (t) => {
+  const { rig, stock } = withOrders(t, [{ ...raincoatOrder }]);
+  stock.stock_full = true;
+  await rig.run();
+  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgressWithOrders;
+  assert.deepEqual(report.items, []);
+});
+
+test("draws a missing sample of an unworn outfit even while stock is full", async (t) => {
+  const { rig, stock } = withOrders(t, [{ ...raincoatOrder }]);
+  stock.stock_full = true;
+  rmSync(join(rig.memory, "avatar/wardrobe/raincoat.webp"));
+  rig.work.avatar_revision = rig.commit();
+  const seen: string[] = [];
+  rig.draw = async ({ outfit }) => {
+    seen.push(outfit.prompt);
+    return image;
+  };
+  const write = rig.write;
+  rig.write = (path, body) => {
+    if (path.endsWith("/samples/outfits/raincoat")) rig.stop.abort();
+    return write(path, body);
+  };
+  rig.onWait = () => rig.stop.abort();
+  await rig.run();
+  assert.deepEqual(seen, ["example raincoat"]);
+  assert.ok(rig.requests.some(({ path }) => path === "/v1/wardrobe/samples/outfits/raincoat"));
 });
