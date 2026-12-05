@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import type { HouseDirectAvailability } from "@penelope/contract";
+import type { HouseDirectAvailability, HousePersonStatus } from "@penelope/contract";
 
 import { App } from "../src/ui/App.tsx";
 import { asleep, awake, BATH, directSpeech, FakeHouse, FERN, IVY, LEE, LIVING, speech } from "./fake-house.ts";
 
 /** Opens the screen on the house, signed in and connected. */
-async function open(house = new FakeHouse()) {
-  render(<App fetch={house.fetch} open={house.open} wait={async () => {}} />);
+async function open(house = new FakeHouse(), fetch = house.fetch) {
+  render(<App fetch={fetch} open={house.open} wait={async () => {}} />);
   await act(async () => {
     house.ready();
   });
@@ -27,6 +27,16 @@ async function say(text: string, label = "Livingで話す") {
   await act(async () => {
     fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
   });
+}
+
+async function openOwnStatusProfile(status: HousePersonStatus, reply: typeof fetch, width = 1400) {
+  viewport(width);
+  const house = new FakeHouse();
+  house.house.you = { ...LEE, person_status: status };
+  await open(house, (input, init) => String(input).startsWith("/api/me/status/") ? reply(input, init) : house.fetch(input, init));
+  const tile = within(screen.getByRole("article", { name: "Living" }));
+  fireEvent.click(tile.getByRole("button", { name: "Lee のプロフィールを開く" }));
+  return screen.getByRole(width >= 1200 ? "complementary" : "dialog", { name: "Lee のプロフィール" });
 }
 
 const myRoom = () => screen.getByRole("region", { name: "自分のいる部屋" });
@@ -273,6 +283,212 @@ describe("the house's screen", () => {
     await act(async () => house.floor({ ...house.house, rooms: [{ ...living, occupants: living.occupants.filter(({ id }) => id !== IVY.id) }, house.house.rooms[1]!] }));
     assert.equal(screen.queryByRole("complementary", { name: "Ivy のプロフィール" }), null);
     assert.equal(document.activeElement, screen.getByRole("heading", { name: house.house.name }));
+  });
+
+  it("sets own sleep with the local wake time and displays the confirmed floor", async () => {
+    viewport(1400);
+    const house = new FakeHouse();
+    house.house.you = { ...LEE, person_status: { sleep: null, note: null } };
+    const wakeAt = new Date(2099, 0, 2, 8);
+    const requests: unknown[] = [];
+    await open(house, async (input, init) => {
+      if (String(input) !== "/api/me/status/sleep") return house.fetch(input, init);
+      requests.push([init?.method, JSON.parse(String(init?.body)), new Headers(init?.headers).get("x-house-connection")]);
+      const person_status = { sleep: { state: "asleep" as const, since: new Date().toISOString(), wake_at: wakeAt.toISOString() }, note: null };
+      const living = house.house.rooms[0]!;
+      house.floor({ ...house.house, you: { ...LEE, person_status }, rooms: [
+        { ...living, occupants: living.occupants.map((resident) => resident.kind === "person" ? { ...resident, person_status } : resident) }, house.house.rooms[1]!,
+      ] });
+      return Response.json(person_status);
+    });
+
+    const tile = within(screen.getByRole("article", { name: "Living" }));
+    fireEvent.click(tile.getByRole("button", { name: "Lee のプロフィールを開く" }));
+    const profile = within(screen.getByRole("complementary", { name: "Lee のプロフィール" }));
+    fireEvent.click(profile.getByRole("button", { name: "寝る" }));
+    fireEvent.change(profile.getByLabelText("起きる予定（任意）"), { target: { value: "2099-01-02T08:00" } });
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "寝る" })));
+    assert.deepEqual(requests, [["PUT", { state: "asleep", wake_at: wakeAt.toISOString() }, null]]);
+    assert.ok(tile.getByText("寝ている・8:00 に起きる予定"));
+  });
+
+  it("does not offer status editing when the house omits you.person_status", async () => {
+    viewport(1400);
+    await open();
+    const tile = within(screen.getByRole("article", { name: "Living" }));
+    fireEvent.click(tile.getByRole("button", { name: "Lee のプロフィールを開く" }));
+    const profile = within(screen.getByRole("complementary", { name: "Lee のプロフィール" }));
+    assert.ok(profile.getByText("この画面を開いている"));
+    assert.equal(profile.queryByRole("button", { name: "寝る" }), null);
+    assert.equal(profile.queryByRole("button", { name: "一言を書く" }), null);
+  });
+
+  it("marks an away person's wake plan overdue without a new floor", async (t) => {
+    viewport(1400);
+    const wakeAt = new Date(2026, 11, 5, 8);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: wakeAt.getTime() - 1000 });
+    const house = new FakeHouse();
+    house.house.away = [{ ...LEE, id: "sam", name: "Sam", connected: false, person_status: {
+      sleep: { state: "asleep", since: "2026-12-04T10:00:00Z", wake_at: wakeAt.toISOString() }, note: null,
+    } }];
+    await open(house);
+    assert.ok(screen.getByText("寝ている・8:00 に起きる予定"));
+    await act(async () => t.mock.timers.tick(1000));
+    assert.ok(screen.getByText("起きる予定（8:00）を過ぎています"));
+  });
+
+  it("does not send an invisible or overlong note and accepts 100 Unicode code points", async () => {
+    viewport(1400);
+    const house = new FakeHouse();
+    house.house.you = { ...LEE, person_status: { sleep: null, note: null } };
+    const requests: unknown[] = [];
+    await open(house, async (input, init) => {
+      if (String(input) !== "/api/me/status/note") return house.fetch(input, init);
+      requests.push([init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    });
+    const tile = within(screen.getByRole("article", { name: "Living" }));
+    fireEvent.click(tile.getByRole("button", { name: "Lee のプロフィールを開く" }));
+    const profile = within(screen.getByRole("complementary", { name: "Lee のプロフィール" }));
+    fireEvent.click(profile.getByRole("button", { name: "一言を書く" }));
+    const field = profile.getByRole("textbox", { name: "一言" });
+    const save = profile.getByRole("button", { name: "保存" });
+    for (const invalid of ["　\u200d", "🌱".repeat(101)]) {
+      fireEvent.change(field, { target: { value: invalid } });
+      fireEvent.click(save);
+    }
+    assert.deepEqual(requests, []);
+    const note = ` ${"🌱".repeat(98)} `;
+    fireEvent.change(field, { target: { value: note } });
+    await act(async () => fireEvent.click(save));
+    assert.deepEqual(requests, [["PUT", { text: note }]]);
+  });
+
+  it("keeps a note draft when the house refuses the update", async () => {
+    viewport(1400);
+    const house = new FakeHouse();
+    house.house.you = { ...LEE, person_status: { sleep: null, note: null } };
+    await open(house, async (input, init) => String(input) === "/api/me/status/note" ?
+      Response.json({ error: "wrong-origin" }, { status: 403 }) : house.fetch(input, init));
+
+    const tile = within(screen.getByRole("article", { name: "Living" }));
+    fireEvent.click(tile.getByRole("button", { name: "Lee のプロフィールを開く" }));
+    const profile = within(screen.getByRole("complementary", { name: "Lee のプロフィール" }));
+    fireEvent.click(profile.getByRole("button", { name: "一言を書く" }));
+    const field = profile.getByRole<HTMLInputElement>("textbox", { name: "一言" });
+    fireEvent.change(field, { target: { value: "読書中" } });
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "保存" })));
+    assert.ok(profile.getByText("更新が拒否されました。画面を開き直してください。"));
+    assert.equal(field.value, "読書中");
+  });
+
+  it("can go to sleep without setting a wake plan", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({ sleep: null, note: null }, async (input, init) => {
+      requests.push([input, init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    }));
+    fireEvent.click(profile.getByRole("button", { name: "寝る" }));
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "寝る" })));
+    assert.deepEqual(requests, [["/api/me/status/sleep", "PUT", { state: "asleep" }]]);
+  });
+
+  it("wakes up without including the previous wake plan in the request", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({
+      sleep: { state: "asleep", since: "2026-12-04T12:00:00Z", wake_at: "2099-01-02T08:00:00Z" }, note: null,
+    }, async (input, init) => {
+      requests.push([input, init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    }));
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "起きた" })));
+    assert.deepEqual(requests, [["/api/me/status/sleep", "PUT", { state: "awake" }]]);
+  });
+
+  it("clears a wake plan without waking up or replacing the sleep start time", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({
+      sleep: { state: "asleep", since: "2026-12-04T12:00:00Z", wake_at: "2099-01-02T08:00:00Z" }, note: null,
+    }, async (input, init) => {
+      requests.push([input, init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    }));
+    fireEvent.click(profile.getByRole("button", { name: "予定を変える" }));
+    fireEvent.click(profile.getByRole("button", { name: "予定を消す" }));
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "保存" })));
+    assert.deepEqual(requests, [["/api/me/status/sleep", "PUT", { state: "asleep" }]]);
+  });
+
+  it("can change an existing wake plan to a local time with seconds", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({
+      sleep: { state: "asleep", since: "2026-12-04T12:00:00Z", wake_at: "2099-01-02T08:00:00Z" }, note: null,
+    }, async (input, init) => {
+      requests.push([input, init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    }));
+    fireEvent.click(profile.getByRole("button", { name: "予定を変える" }));
+    fireEvent.change(profile.getByLabelText("起きる予定（任意）"), { target: { value: "2099-01-02T09:00:27" } });
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "保存" })));
+    assert.deepEqual(requests, [["/api/me/status/sleep", "PUT", { state: "asleep", wake_at: new Date(2099, 0, 2, 9, 0, 27).toISOString() }]]);
+  });
+
+  it("deletes the note with a null text instead of saving the edited draft", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({ sleep: null, note: { text: "読書中", written_at: "2026-12-04T12:00:00Z" } }, async (input, init) => {
+      requests.push([input, init?.method, JSON.parse(String(init?.body))]);
+      return Response.json({ sleep: null, note: null });
+    }));
+    fireEvent.click(profile.getByRole("button", { name: "一言を編集" }));
+    fireEvent.change(profile.getByRole("textbox", { name: "一言" }), { target: { value: "別の文" } });
+    await act(async () => fireEvent.click(profile.getByRole("button", { name: "一言を削除" })));
+    assert.deepEqual(requests, [["/api/me/status/note", "PUT", { text: null }]]);
+  });
+
+  it("sends only one note update when the form is submitted twice before the first answer", async () => {
+    const requests: unknown[] = [];
+    const profile = within(await openOwnStatusProfile({ sleep: null, note: null }, async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ sleep: null, note: null });
+    }));
+    fireEvent.click(profile.getByRole("button", { name: "一言を書く" }));
+    const field = profile.getByRole("textbox", { name: "一言" });
+    fireEvent.change(field, { target: { value: "読書中" } });
+    const form = field.closest("form")!;
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    assert.deepEqual(requests, [{ text: "読書中" }]);
+  });
+
+  for (const width of [1400, 390]) {
+    it(`closes only the note editor on Escape at ${width}px`, async () => {
+      const panel = await openOwnStatusProfile({ sleep: null, note: null }, () => assert.fail("Escape must not send a request"), width);
+      const profile = within(panel);
+      fireEvent.click(profile.getByRole("button", { name: "一言を書く" }));
+      const field = profile.getByRole("textbox", { name: "一言" });
+      fireEvent.change(field, { target: { value: "書きかけ" } });
+      fireEvent.keyDown(field, { key: "Escape" });
+      assert.ok(panel.isConnected);
+      assert.ok(profile.getByRole("button", { name: "一言を書く" }));
+    });
+  }
+
+  it("shows another person's status without offering edits", async () => {
+    viewport(1400);
+    const house = new FakeHouse();
+    house.house.you = { ...LEE, person_status: { sleep: null, note: null } };
+    house.house.away = [{ ...LEE, id: "sam", name: "Sam", connected: false, person_status: {
+      sleep: { state: "asleep", since: "2026-12-04T12:00:00Z" }, note: { text: "読書中", written_at: "2026-12-04T12:00:00Z" },
+    } }];
+    await open(house);
+    fireEvent.click(screen.getByRole("button", { name: "Sam のプロフィールを開く" }));
+    const profile = within(screen.getByRole("complementary", { name: "Sam のプロフィール" }));
+    assert.ok(profile.getByText("読書中"));
+    assert.ok(profile.getByText("寝ている"));
+    assert.equal(profile.queryByRole("button", { name: "起きた" }), null);
+    assert.equal(profile.queryByRole("button", { name: "一言を編集" }), null);
   });
 
   it("uses the side slot for the profile instead of the peek, restoring the peek on close", async () => {

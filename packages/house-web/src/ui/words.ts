@@ -73,6 +73,32 @@ export const words = {
   wakeUnsupported: "このエージェントの配置は、家から起こす操作に対応していません。",
   wakeRefused: "起こせませんでした。相手の状態を確認してください。",
   asleepUntil: (time: string) => `寝ている・${time} に起きる`,
+  asleep: "寝ている",
+  personAsleepUntil: (time: string) => `寝ている・${time} に起きる予定`,
+  personWakeOverdue: (time: string) => `起きる予定（${time}）を過ぎています`,
+  personSleep: "眠り",
+  goToSleep: "寝る",
+  wokeUp: "起きた",
+  wakePlan: "起きる予定（任意）",
+  changeWakePlan: "予定を変える",
+  clearWakePlan: "予定を消す",
+  wakePlanUnavailable: "起きているため、予定を変更できません。",
+  sleepNotSet: "未設定",
+  futureWake: "起きる予定には未来の日時を指定してください。",
+  statusNote: "一言",
+  noStatusNote: "まだ一言はありません",
+  writeStatusNote: "一言を書く",
+  editStatusNote: "一言を編集",
+  deleteStatusNote: "一言を削除",
+  statusNoteWritten: (day: string, time: string) => `${day} ${time} に記入`,
+  statusNoteCount: (count: number, max: number) => `${count} / ${max} 文字`,
+  statusNoteInvalid: (max: number) => `空白だけでない一言を、${max} 文字以内の 1 行で入力してください。`,
+  savePersonStatus: "保存",
+  cancelPersonStatus: "やめる",
+  savingPersonStatus: "更新しています…",
+  personStatusInvalid: "更新できませんでした。入力を確認してください。",
+  personStatusForbidden: "更新が拒否されました。画面を開き直してください。",
+  personStatusUnconfirmed: "更新を確認できませんでした。接続と表示を確認してください。",
   thinkingNow: (residents: readonly HouseActor[]) => `${spaced(names(residents))}が考えています`,
   disconnected: "つながっていない",
   syncLost: "接続が切れている",
@@ -264,8 +290,8 @@ export const words = {
   locationSender: "居場所の送り手",
 } as const;
 
-export function railRoomDescription(residents: readonly HouseActor[], peeking: boolean): string | undefined {
-  return [peeking && words.peekedRoom, residents.length > 0 && `住人：${names(residents)}`].filter(Boolean).join("。") || undefined;
+export function railRoomDescription(residents: readonly string[], peeking: boolean): string | undefined {
+  return [peeking && words.peekedRoom, residents.length > 0 && `住人：${residents.join("・")}`].filter(Boolean).join("。") || undefined;
 }
 
 /** A button's name with the count its badge shows: the badge alone names nothing. */
