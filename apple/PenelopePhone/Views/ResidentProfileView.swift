@@ -2,14 +2,15 @@ import PenelopeCore
 import SwiftUI
 
 extension View {
-    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink, camera: CameraPresentation) -> some View {
+    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink, statusEvents: EventSink, camera: CameraPresentation) -> some View {
         sheet(isPresented: Binding(get: { props != nil }, set: {
             if !$0, let props { send(props.close.event) }
         })) {
             if let props {
-                ResidentProfileView(props: props, send: send)
+                ResidentProfileView(props: props, send: send, statusEvents: statusEvents)
                     .houseCamera(camera)
-                    .presentationDetents(props.whereabouts == nil && props.companion == nil && props.outfit == nil ? [.medium, .large] : [.large])
+                    .presentationDetents(props.whereabouts == nil && props.companion == nil && props.outfit == nil
+                        && props.personStatus?.editor == nil ? [.medium, .large] : [.large])
                     .presentationDragIndicator(.visible)
             }
         }
@@ -63,10 +64,13 @@ struct OutfitSampleView: View {
 private struct ResidentProfileView: View {
     let props: ResidentProfileProps
     let send: EventSink
+    let statusEvents: EventSink
     @ScaledMetric(relativeTo: .title) private var avatarSize = 80.0
 
     var body: some View {
-        let detailed = props.whereabouts != nil || props.companion != nil
+        let ownDetails = props.whereabouts != nil || props.personStatus?.editor != nil
+        let detailed = ownDetails || props.companion != nil
+        let background = ownDetails ? Palette.background : Palette.surface
         ScrollView {
             VStack(alignment: detailed ? .leading : .center, spacing: 8) {
                 AvatarView(initial: props.initial, media: props.avatar, size: avatarSize, send: send)
@@ -75,9 +79,12 @@ private struct ResidentProfileView: View {
                     .accessibilityAddTraits(.isHeader)
                 if let state = props.state {
                     HStack(spacing: 6) {
-                        if props.whereabouts != nil { Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true) }
+                        if props.showsConnectionDot { Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true) }
                         Text(state).font(.subheadline.weight(.medium))
                     }
+                }
+                if let status = props.personStatus {
+                    PersonStatusView(props: status, send: statusEvents)
                 }
                 if let activity = props.activity { Text(activity).font(.subheadline) }
                 if let mood = props.mood {
@@ -171,10 +178,10 @@ private struct ResidentProfileView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
-            .background(props.whereabouts == nil ? Palette.surface : Palette.background)
+            .background(background)
         }
         .foregroundStyle(Palette.text)
-        .background((props.whereabouts == nil ? Palette.surface : Palette.background).ignoresSafeArea())
+        .background(background.ignoresSafeArea())
         .alert(props.wake?.confirmation?.title ?? "", isPresented: .constant(props.wake?.confirmation != nil),
             presenting: props.wake?.confirmation) { confirmation in
             if let confirm = confirmation.confirm {

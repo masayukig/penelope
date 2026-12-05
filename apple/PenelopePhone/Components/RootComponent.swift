@@ -12,7 +12,8 @@ final class RootComponent: Component {
     private var readyScript: [AppEvent]
     private let floor = FloorComponent()
     private let talk = TalkComponent()
-    private let profile = Component(name: "profile")
+    private let profile = ProfileComponent()
+    private var personStatusRefresh: (date: Date, task: Task<Void, Never>)?
     private let camera = CameraComponent()
     private let clock = ContinuousClock()
     private let clockStart = ContinuousClock.now
@@ -42,7 +43,7 @@ final class RootComponent: Component {
         self.readyScript = readyScript
         let initial = AppState()
         state = initial
-        model = ScreenModel(props: AppProps.root(initial, calendar: .current), cameraSession: world.cameraSession)
+        model = ScreenModel(props: AppProps.root(initial, calendar: .autoupdatingCurrent), cameraSession: world.cameraSession)
         super.init(name: "root")
         [floor, talk, profile, camera, login, settings, alert].forEach(adopt)
         model.sinks = ScreenSinks(
@@ -63,6 +64,7 @@ final class RootComponent: Component {
             cameraFilm: camera.film.sink,
             cameraPoses: camera.poses.sink,
             profile: profile.sink,
+            profileStatus: profile.status.sink,
             loginHeader: login.header.sink,
             loginForm: login.form.sink,
             settingsNavigation: settings.navigation.sink,
@@ -84,6 +86,12 @@ final class RootComponent: Component {
     func sceneActive(_ active: Bool) { deliver(.sceneActive(active)) }
     func becameActive() { deliver(.becameActive) }
     func movedToBackground() { deliver(.movedToBackground) }
+
+    func significantTimeChanged() {
+        personStatusRefresh?.task.cancel()
+        personStatusRefresh = nil
+        deliver(.personStatusClockChanged)
+    }
 
     func openResidentWidget(_ id: String) { deliver(.residentWidgetOpened(id)) }
 
@@ -119,15 +127,31 @@ final class RootComponent: Component {
             let event = pending.removeFirst()
             let viewID: UUID?
             if case .camera(.open) = event { viewID = UUID() } else { viewID = nil }
-            let (next, effects) = AppMediator.reduce(state, event, monotonicNow: cameraTime, cameraViewID: viewID)
+            let (next, effects) = AppMediator.reduce(state, event, monotonicNow: cameraTime, cameraViewID: viewID, wallNow: .now)
             state = next
             effects.forEach(perform)
             #if DEBUG
                 if let demo = world as? DemoWorld { pending.append(contentsOf: demo.cameraEvents(after: event)) }
             #endif
         }
-        let props = AppProps.root(state, calendar: .current, now: .now, monotonicNow: cameraTime)
+        let now = Date.now
+        let calendar = Calendar.autoupdatingCurrent
+        let props = AppProps.root(state, calendar: calendar, now: now, monotonicNow: cameraTime)
         if props != model.props { model.props = props }
+        refreshPersonStatus(AppProps.nextPersonStatusRefresh(state, after: now, calendar: calendar))
+    }
+
+    private func refreshPersonStatus(_ next: Date?) {
+        guard next != personStatusRefresh?.date else { return }
+        personStatusRefresh?.task.cancel()
+        personStatusRefresh = next.map { date in
+            (date, Task { [weak self] in
+                let delay = max(0, min(86_400, date.timeIntervalSinceNow))
+                guard (try? await Task.sleep(for: .seconds(delay))) != nil else { return }
+                self?.personStatusRefresh = nil
+                self?.deliver(.personStatusClockChanged)
+            })
+        }
     }
 
     private var cameraTime: TimeInterval {
