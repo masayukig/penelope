@@ -659,7 +659,7 @@ export class Runner {
       const structure = await curate({ kind: "structure" });
       const turn_id = structure.turn_id ?? content.turn_id;
       const reasons = [...new Set([content.reason, structure.reason].filter(Boolean))];
-      // Keep the aggregate and last turn ID for older backends.
+      // The backend uses the aggregate and last turn ID in the activity record.
       curator = {
         review: { content, structure },
         result: content.result === "done" && structure.result === "done" ? "done" : "failed",
