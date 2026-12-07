@@ -43,6 +43,29 @@ test("wardrobe add leaves allocation to the backend and reports the accepted ID"
   assert.equal(result.stdout, "Added and wearing outfit-3 (青いコート).\n");
 });
 
+test("wardrobe sends the deployment's backend token", async () => {
+  let authorization: string | null = null;
+  await runWardrobe(["pose", "list"], env, async (input, init) => {
+    authorization = new Headers(init?.headers).get("authorization");
+    return Response.json({ wearing: null, outfits: [], poses: [] });
+  });
+  assert.equal(authorization, "Bearer test-token");
+});
+
+test("wardrobe does not take a success status other than the operation's own as done", async () => {
+  const result = await runWardrobe(["remove", "coat"], env, async () => Response.json({}, { status: 200 }));
+  assert.deepEqual(result, { code: 1, stdout: "", stderr: "wardrobe: HTTP 200\n" });
+});
+
+test("wardrobe does not follow the backend's redirects", async () => {
+  let redirect: RequestRedirect | undefined;
+  await runWardrobe([], env, async (_input, init) => {
+    redirect = init?.redirect;
+    return Response.json({ wearing: null, outfits: [], poses: [] });
+  });
+  assert.equal(redirect, "manual");
+});
+
 test("wardrobe exits 1 and explains a rejected or unconfirmed change", async () => {
   const rejected = await runWardrobe(["remove", "coat"], env, async () => Response.json({ error: "outfit-worn" }, { status: 409 }));
   assert.deepEqual(rejected, { code: 1, stdout: "", stderr: "wardrobe: HTTP 409: outfit-worn\n" });
