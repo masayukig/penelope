@@ -6,10 +6,14 @@ Guidance for agents and people working on this repository.
 
 Design decisions are recorded as ADRs in [docs/adr/](docs/adr/). The index is [docs/adr/README.md](docs/adr/README.md).
 ADRs are written in Japanese. Read the related ADRs before changing a design, and record a new decision as a new ADR.
+[docs/architecture.md](docs/architecture.md) is the one-page summary: the invariants, what each part owns, the three
+seams between a deployment and the house, and where to add things.
 
 ## Design principles
 
 - Keep the implementation and the design simple. Anything specific to one service or one source is a plugin.
+- The house is not an outside service but a part of penelope. Parts connect through named seams and the types in
+  `packages/contract`; a deployment touches the house only at the three seams of ADR-0108.
 - When porting code from natsumi, design the architecture first and port what fits it cleanly. Do not copy natsumi's
   structure as it is.
 
