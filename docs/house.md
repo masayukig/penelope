@@ -10,7 +10,7 @@
 
 [ADR-0106](adr/0106-show-peoples-sleep-and-status-note.md) は人の眠りと一言を、[ADR-0107](adr/0107-carry-the-latest-person-status-change.md) はその変更の配送を定めます。
 
-この仕様は家の HTTP API と `house` CLI を扱います。人の画面と iPhone アプリの契約を含め、API の型は [`packages/contract/src/house.ts`](../packages/contract/src/house.ts) に置きます。[receivers のプラグイン](receivers.md#家のプラグイン)と CLI は、サーバーと別のプロセスで動きます。
+この仕様は家の HTTP API と `house` CLI を扱います。人の画面と iPhone アプリの契約を含め、API の型は [`packages/contract/src/house/`](../packages/contract/src/house/) に、使い手の境目ごとに置きます。エージェントの同期と配送は `sync.ts`、エージェントの道具・CLI・描き手は `tools.ts`、人の画面と iPhone アプリは `people.ts`、APNs の payload は `apns.ts`、それらが共有する語彙は `common.ts` です。配置と共有する表情の 9 種（`Expression`）、写真用 status（`PhotoStatus`）、たんすの見え方と一覧（`WardrobeView`・`WardrobeCatalog`）は、家の名前の無い `src/expression.ts`・`src/status.ts`・`src/wardrobe.ts` にあります。[receivers のプラグイン](receivers.md#家のプラグイン)と CLI は、サーバーと別のプロセスで動きます。
 
 ## 設定
 
@@ -109,7 +109,7 @@
 | `PUT /v1/agent/stock/pictures/<picture-id>` | `HouseStockUpload` | `201`。同じ ID が在れば `200` |
 | `DELETE /v1/agent/stock/pictures/<picture-id>` | なし | `204` |
 | `PUT /v1/agent/stock/progress` | `HouseStockProgress` | `204` |
-| `PUT /v1/agent/wardrobe/catalog` | `HouseWardrobeCatalog` | `204` |
+| `PUT /v1/agent/wardrobe/catalog` | `WardrobeCatalog` | `204` |
 | `PUT /v1/agent/wardrobe/samples/<sha256>` | `HouseSampleUpload` | `204` |
 
 本文が必要な操作には `Content-Type: application/json` を指定します。本文の上限は 32 KiB です。画像を送れる発言の要求は 54 MiB、立ち絵を届ける要求は 34 MiB、見本を届ける要求は 1 MiB、たんすの一覧を届ける要求は 36 KiB です。家の HTTP サーバーは、ヘッダーの受け取りに 15 秒、本文を含む要求全体の受け取りに 120 秒を設定します。エラーは `{"error":"…"}` です。`400` は不正な本文、`401` は認証できないか住人の一覧にない場合、`404` は知らないパス・メソッド・部屋、`409` は満員または指定した部屋にいない場合、`413` は本文が大きすぎる場合、`415` は JSON 以外の場合です。確かめ方が利用不能を返した場合は `503`、サーバー内の処理に失敗した場合は `500` です。
@@ -192,8 +192,8 @@
 
 `protocol: 3` の `sync` には、写真用 status を読めた場合に次の欄を足せます。`mood_face` は[表情](#発言の表情と画像)の 9 種の 1 つか `null` です。省略と `null` は `neutral` として扱います。
 
-- `status` の `outfit`・`avatar_revision`・`wardrobe_view` は、確定済み `avatar/` の同じ読み取りから得た `HousePhotoStatus` です。すべて一緒に送るか、すべて省きます。`outfit` は `{id, name}` か `null`、`avatar_revision` は確定済みの Git ツリー ID（小文字 16 進 40 または 64 文字）か `null` です。服やポーズの ID と名前の上限は[たんすの仕様](wardrobe.md#記憶の中のファイル)に従います。
-- `wardrobe_view` は `HouseWardrobeView` か `null` です。`outfit_sample` は、いまの服の見本があれば SHA-256（小文字 16 進 64 文字）です。`named_poses` は、指名できるポーズの `id`・`name`・`full_only`・`moods` または `faceless` と、あれば見本の SHA-256 です。最大 8 件です。`source` は姿と全服・全ポーズの[描画入力の指紋](wardrobe.md#描画入力の照合)です。
+- `status` の `outfit`・`avatar_revision`・`wardrobe_view` は、確定済み `avatar/` の同じ読み取りから得た `PhotoStatus` です。すべて一緒に送るか、すべて省きます。`outfit` は `{id, name}` か `null`、`avatar_revision` は確定済みの Git ツリー ID（小文字 16 進 40 または 64 文字）か `null` です。服やポーズの ID と名前の上限は[たんすの仕様](wardrobe.md#記憶の中のファイル)に従います。
+- `wardrobe_view` は `WardrobeView` か `null` です。`outfit_sample` は、いまの服の見本があれば SHA-256（小文字 16 進 64 文字）です。`named_poses` は、指名できるポーズの `id`・`name`・`full_only`・`moods` または `faceless` と、あれば見本の SHA-256 です。最大 8 件です。`source` は姿と全服・全ポーズの[描画入力の指紋](wardrobe.md#描画入力の照合)です。
 - 家は status と一覧を同じトランザクションで置き換えます。`avatar_revision` が無いのに一覧がある、服やポーズが `source` に無い、いまの服が無いのに `outfit_sample` があるなど、組が矛盾する要求は `400` で全体を断ります。省略・`null` の一覧には以前の一覧を流用せず、絵と指名ポーズを候補に出しません。服の名前と着替えの表示は一覧なしでも続けます。
 - 在庫の照合と回収には新しい一覧を使います。一覧を取得できなかっただけでは絵や見本を消しません。現在の服を確定できれば、旧服の使用済みは一覧が無くても回収できます。一覧の再送だけでは在庫を変えず、鮮度内の一覧を延長するだけなら `rev` も変えません。
 - 本文の上限は通常どおり 32 KiB です。receivers の写真用 status は最大 25 KiB、着替えは最大 4 KiB のページから 8 件、1 件につける会話の証明は最大 64 ASCII 文字です。これに UUID 50 件までの `ack` と JSON の包みを足しても上限内に収まります。
@@ -240,7 +240,7 @@ receivers は v0.33.0 の家でも起床・リアクション・人の status �
 - 新規受理は、鮮度内の [写真用 status](#写真用-status) がなければ `409`（`stale-outfit`）です。鮮度内の status があれば `order_id` の有無で分けます。
   - `order_id` を省いた絵は、いまの服でなければ `409`（`stale-outfit`）です。
   - `order_id` は小文字の UUIDv4 です。不正な形は本文の検証で `400` にします。同じ住人の残数のある注文に合えば、いま着ていない服の絵も受理できます。服と顔（顔なしも同じ値）、ポーズ指定があればその ID、おまかせなら顔のある非指名の絵を照合します。注文が無い、残数が無い、別の住人の注文、または指定に合わない場合は、いまの服かどうかにかかわらず `409`（`stale-order`）です。自動補充には振り替えません。
-- 続いて、その写真用 status と同時に受けた `HouseWardrobeView` で姿・服・ポーズの指紋を照合します。`source.face` は札の `face` と一致し、ポーズの `faceless`、`named`、`full_only`、`moods` と矛盾してはいけません。描画入力が無いか照合に合わなければ `409`（`stale-source`）です。
+- 続いて、その写真用 status と同時に受けた `WardrobeView` で姿・服・ポーズの指紋を照合します。`source.face` は札の `face` と一致し、ポーズの `faceless`、`named`、`full_only`、`moods` と矛盾してはいけません。描画入力が無いか照合に合わなければ `409`（`stale-source`）です。
 - `replaces` は呼び手の使用済みの絵で、同じ服・顔（顔なしも同じ値）・用途・構図組であるものだけを受け付けます。指名なら同じポーズも必要です。対象がすでに無いときは入れ替えなしで続けます。未使用や別の枠なら `409`（`invalid-replacement`）、他の住人の ID は `404` です。注文でもこの条件と自動回収の条件は同じです。
 - 家は、新しい絵の行の確定、古い絵の退役、注文の残数を 1 減らす操作を同じトランザクションで行います。残数が 0 になった注文の行は削除します。注文の照合と残数更新は取消とも直列に行います。`order_id` は受理済みかを調べる本文の照合に含めます。同じ絵の再送・受理の失敗・回収では残数を減らさず、撮影や破棄でも残数は戻しません。
 - 同じ受理で回収する絵の容量を引いても `max_size` を超える場合は、新旧とも変更せず `507`（`stock-full`）です。旧い服の未使用の絵は上限だけを理由に消しません。家は在庫に補充停止を記録し、カメラに伝えます。絵の受理に成功したときか、回収・破棄・上限変更で空きが増えたときに解除します。描き手の一時的な進捗が期限切れでも停止の表示は残ります。
@@ -262,15 +262,15 @@ receivers は v0.33.0 の家でも起床・リアクション・人の status �
 
 #### たんすの一覧
 
-家は、オーナー設定と写真用の一覧があり、同じ版のたんすの一覧をまだ持たない住人の応答に `catalog_needed`（受理した `avatar_revision`）を入れます。元の `HouseWardrobeView` は従来どおり同期します。
+家は、オーナー設定と写真用の一覧があり、同じ版のたんすの一覧をまだ持たない住人の応答に `catalog_needed`（受理した `avatar_revision`）を入れます。元の `WardrobeView` は従来どおり同期します。
 
-receivers は `PUT /v1/agent/wardrobe/catalog` に `HouseWardrobeCatalog` を送ります。本文は 36 KiB 以下です。`avatar_revision` に加え、`outfits` は全服の `{id, name, sample?}`、`poses` は全ポーズの `{id, name}` です。見本の参照 `sample` は SHA-256 です。ポーズの印と指名ポーズの見本は `HouseWardrobeView` から取り、別送では重複させません。家は、認証した住人の鮮度内の写真用 status と同じ版で、両方の ID の集合が `source` と一致する場合だけ採用します。いまの服の名前と見本、指名ポーズの名前も同期の値と一致させます。家は版が変われば、古い一覧を新しい版に流用しません。
+receivers は `PUT /v1/agent/wardrobe/catalog` に `WardrobeCatalog` を送ります。本文は 36 KiB 以下です。`avatar_revision` に加え、`outfits` は全服の `{id, name, sample?}`、`poses` は全ポーズの `{id, name}` です。見本の参照 `sample` は SHA-256 です。ポーズの印と指名ポーズの見本は `WardrobeView` から取り、別送では重複させません。家は、認証した住人の鮮度内の写真用 status と同じ版で、両方の ID の集合が `source` と一致する場合だけ採用します。いまの服の名前と見本、指名ポーズの名前も同期の値と一致させます。家は版が変われば、古い一覧を新しい版に流用しません。
 
 | 状態 | 応答 |
 | --- | --- |
 | 受理または同じ一覧の再送 | `204` |
 | 不正な形・重複 ID・同じ版で内容が同期と矛盾 | `400` |
-| 鮮度内の写真用 status と `HouseWardrobeView` が揃わないか版が合わない | `409`（`stale-source`） |
+| 鮮度内の写真用 status と `WardrobeView` が揃わないか版が合わない | `409`（`stale-source`） |
 | オーナー未設定 | `409`（`owner-not-configured`） |
 | 本文超過 | `413` |
 
@@ -351,7 +351,7 @@ Web は同じオリジンから呼びます。既読更新、前面表示、人�
 - `status` を返すエージェントには、写しにいまの服があれば `outfit`（`HouseOutfit`）も返します。`{id, name, changed_at, sample?}` で、`changed_at` は家が着替えを見た RFC 3339 の UTC、`sample` は見本の SHA-256 です。見本は `GET /api/agents/<agent-id>/samples/<sha256>` で取ります。`status` を返さない相手（出かけている住人のオーナー以外、同期が途切れた住人）には `outfit` も返しません。最後の `sync` から 15 秒以上経つと `connected` は `false`、`status` は `null` になります。人は SSE を 1 つ以上開いているとき `connected` が `true` です。人の眠りと一言は別の `person_status` で返します。
 - `away` は `id`、`name`、`kind` と、設定されていればアバターと `personal_url` を含みます。人には `connected` が入ります。エージェントには接続中で、閲覧者がその住人のオーナーの場合だけ、`occupants` と同じ形の `status` が入ります。`occupants` にいるエージェントも、設定されていれば同じリンクを持ちます。
 - `you`、部屋の `occupants` と `away` にいる人には、[`HousePersonStatus`](#人の-status) を `person_status` として返します。プロフィールはこの間取りの値を使います。未対応の家だけが欄を省きます。エージェントの `status` とその表示範囲は変えません。
-- `occupants` と `away` にいるエージェントには、閲覧者が読める最後の発言の表情を任意の `expression: HouseExpression` で返します。部屋の発言、閲覧者がオーナーである 1 対 1 の発言、閲覧者本人の外出先の発言を、共通の `seq` で比べます。ほかの人の外出先の発言は表情に反映しません。最後の発言に表情がなければ `neutral`、対象の発言がなければ省略します。眠りの状態による表示上の切り替えはクライアントが行います。エージェント用の API には追加しません。
+- `occupants` と `away` にいるエージェントには、閲覧者が読める最後の発言の表情を任意の `expression: Expression` で返します。部屋の発言、閲覧者がオーナーである 1 対 1 の発言、閲覧者本人の外出先の発言を、共通の `seq` で比べます。ほかの人の外出先の発言は表情に反映しません。最後の発言に表情がなければ `neutral`、対象の発言がなければ省略します。眠りの状態による表示上の切り替えはクライアントが行います。エージェント用の API には追加しません。
 - `HousePersonView.direct` は必ず入る、その人がオーナーである住人の一覧です。他の人には 1 対 1 の履歴・発言・画像を `404` とします。`send` は従来どおり `ready`、部屋にいる場合の `in-room`、1 対 1 への対応が未確認の場合の `deployment-unsupported` のいずれかです。相手が本人と一緒にいるときだけ `outing: true` を付けます。`send` は同行を理由には変えません。画面は `outing: true` なら 1 対 1 の送信を無効にします。古いアプリはこの欄を無視しても間取りを読めます。送っても家が `409` (`agent-in-outing`) で断ります。`connected` は家の起動後に同期があり、最後の同期から 15 秒未満の場合に `true` です。`sleeping` は `send` が `ready` で、接続中の相手が寝つく間または寝ている間だけ `true` です。`activity` は写しに値があり、`send` が `ready` で、接続中の相手が出かけていて起きている場合にだけ入ります。起床時刻、気分、眠気はこの一覧に含めません。
 - 1 対 1 の履歴は、相手が部屋にいるときも、対応が未確認のときも読めます。送信には部屋の発言と同じ接続の指定が必要です。部屋に移っていたら `409` (`agent-in-room`)、本人と一緒にいるなら `409` (`agent-in-outing`)、`protocol: 3` で同期したことがなければ `409` (`deployment-unsupported`) です。最後の同期が 3 なら `connected` が `false` でも届け待ちに入れます。発言を部屋や外出先に転送しません。
 - 本人が送った 1 対 1 の発言には `delivery_status` が入ります。`pending` は届け待ち、`delivered` は配置が `ack` した状態で既読ではなく、`expired` は 24 時間以内に `ack` がなく届け待ちが終わった状態です。エージェントからの発言には入りません。画面では `expired` に「配信期限切れ」と出し、時刻から状態を推測しません。
@@ -522,7 +522,7 @@ Web は同じオリジンから呼びます。既読更新、前面表示、人�
 | `outfit` | いまの服（`HouseOutfit`） |
 | `face` | 気分の顔。写しに無ければ `neutral` |
 | `pictures` | おまかせで出す絵。いまの服で、`slot` が `pool` で、顔が `face` か顔の無い絵だけ。まだ使っていない絵を届いた順に、その後に使った絵を使われた順に並べる |
-| `named_poses` | 指名できるポーズ。最後の `HouseWardrobeView` のうち、`face` に合うもの（`faceless`、`moods` が無い、または `moods` に `face` がある）を、届いた並びで |
+| `named_poses` | 指名できるポーズ。最後の `WardrobeView` のうち、`face` に合うもの（`faceless`、`moods` が無い、または `moods` に `face` がある）を、届いた並びで |
 | `drawing` | 今の気分のおまかせの枠の、描き手の状態 |
 
 - 絵（`HouseStandingPicture`）は `id`、`pose`（`id` と `name`）、`face`、`used`、`full_only`、`images` を持ちます。`images` は構図ごとの `{id, width, height}` で、`full_only` が `true` なら `full` だけ、`false` なら `full`・`knee`・`bust` です。バイト列は `GET /api/camera/images/<image-id>` で取ります。
@@ -549,7 +549,7 @@ Web は同じオリジンから呼びます。既読更新、前面表示、人�
 #### 画像
 
 - `GET /api/camera/images/<image-id>` は、呼び手がオーナーであるエージェントの立ち絵の画像だけを返します。それ以外と、無い画像は `404` です。`Content-Type: image/webp` と `X-Content-Type-Options: nosniff` を付けます。
-- `GET /api/agents/<agent-id>/samples/<sha256>` は、呼び手がそのエージェントのオーナーなら、その住人の `agent_wardrobes` に保存した `HouseWardrobeView`、または同じ `avatar_revision` の `HouseWardrobeCatalog` が参照し、家が持つ見本を返します。同期が途切れてもこの版の見本は取得できます。たんすの一覧が未着・別の版なら、`HouseWardrobeView` の参照だけを使います。オーナーでない人には、その見本がいまの服の見本で、その人にいまの服を返す間だけ返します。それ以外は `404` です。`Content-Type: image/webp` です。
+- `GET /api/agents/<agent-id>/samples/<sha256>` は、呼び手がそのエージェントのオーナーなら、その住人の `agent_wardrobes` に保存した `WardrobeView`、または同じ `avatar_revision` の `WardrobeCatalog` が参照し、家が持つ見本を返します。同期が途切れてもこの版の見本は取得できます。たんすの一覧が未着・別の版なら、`WardrobeView` の参照だけを使います。オーナーでない人には、その見本がいまの服の見本で、その人にいまの服を返す間だけ返します。それ以外は `404` です。`Content-Type: image/webp` です。
 - 立ち絵と見本の GET の応答は `Cache-Control: no-store` です。カメラが表示用に保持する画像は、その接続で現在の世代が許す間だけ合成に使います。
 
 ### オーナー向けの立ち絵の在庫
@@ -568,8 +568,8 @@ Web は同じオリジンから呼びます。既読更新、前面表示、人�
 
 | 欄 | 中身 |
 | --- | --- |
-| `status` | 鮮度内の写真用 status と `HouseWardrobeView` が揃う場合の `{avatar_revision, outfit_id, mood_face}`。着用なしは `outfit_id: null`、気分の顔が無ければ `neutral`。揃わなければ `status: null` |
-| `catalog` | 保存済みの `HouseWardrobeView` と版が一致する `HouseWardrobeCatalog` から作る `HouseOwnerStockCatalog`。服の ID と名前、ポーズの ID・名前・`named`・`full_only`・`moods` または `faceless`。服と指名ポーズの `sample` は家から取得できる場合だけ入る。両方が揃わなければ `null` |
+| `status` | 鮮度内の写真用 status と `WardrobeView` が揃う場合の `{avatar_revision, outfit_id, mood_face}`。着用なしは `outfit_id: null`、気分の顔が無ければ `neutral`。揃わなければ `status: null` |
+| `catalog` | 保存済みの `WardrobeView` と版が一致する `WardrobeCatalog` から作る `HouseOwnerStockCatalog`。服の ID と名前、ポーズの ID・名前・`named`・`full_only`・`moods` または `faceless`。服と指名ポーズの `sample` は家から取得できる場合だけ入る。両方が揃わなければ `null` |
 | `pictures` | `HouseOwnerStockPicture[]`。全服の絵の `id`、札（`outfit_id`、`face`、`pose`、`slot`）、`used`、`created_at`、合計の `size` と `Framed<HouseStandingImage>`（`full_only` と構図ごとの `{id, width, height}`）。撮影に使えるかは表さない |
 | `orders` | 残っている `HouseStockOrder` を受付順に返す。保存済みの `agent_wardrobes.source` で服・ポーズ・顔の組を確かめ、描けないと分かる注文に `blocked: "stale-source"` を付ける。同期が途切れても保存済みの描画入力で判定し、たんすの一覧の有無は見ない。描画入力が無ければ付けない |
 | `ordering` | `status: null` の場合は `stale-source`。そうでなく、有効な進捗がなければ `drawer-unsupported`、両方揃えば `ready`。個別の入力と注文数の上限は作成時に確認する |
@@ -591,7 +591,7 @@ Web は同じオリジンから呼びます。既読更新、前面表示、人�
 | 本文の構文・欄の型・ID の形・`count` の範囲が不正 | `400` |
 | `ordering` が `stale-source` | `409`（`stale-source`） |
 | `ordering` が `drawer-unsupported` | `409`（`drawer-unsupported`） |
-| `HouseWardrobeView.source` で服・ポーズ・顔の組を確かめ、組が無効（選べるおまかせのポーズが無い場合を含む） | `400` |
+| `WardrobeView.source` で服・ポーズ・顔の組を確かめ、組が無効（選べるおまかせのポーズが無い場合を含む） | `400` |
 | 未完了の注文が上限に達した | `409`（`order-limit`） |
 
 `DELETE` は住人を知らないかオーナーを確認できなければ、注文 ID の形を検証する前に `404` を返します。確認できたオーナーからの不正な注文 ID は `400` です。正しい ID を受け取ると、家がまだ受理していない全枚数を取り消します。描き始めた 1 枚も、家の受理が取消より先でなければ在庫に入りません。描画中の処理を止める保証はありません。家が受理済みの絵は残ります。指定した住人の注文がすでに無いか、注文 ID が別の住人のものなら、何も変えず `204` です。取消は `ordering` や容量にかかわらず可能です。描画に使う服やポーズが後から変わり、組が合わなくなった注文は残します。別の ID の項目に読み替えたり別の顔で描いたりしません。
@@ -683,7 +683,7 @@ SSE が切れたときは発言を止め、新しい `ready` を待ちます。�
 - 受け手がその会話を[前面に表示している](#前面に表示している会話)ときは、以下の発言通知ではなくバッジだけを送ります。発言通知には `apns-push-type: alert` と `apns-priority: 10` を指定します。
 - 発言通知の型は `HouseApnsSpeechPayload` (`{aps, messageId: string, kind: "speech", e: HouseApnsEnvelope}`) です。`messageId` は履歴の発言 `id` です。欄名は natsumi から引き継いだ暗号化形式に合わせます。`aps` は `mutable-content: 1`、`sound: "default"`、`badge: number`、固定の `alert: {title: "Penelope", body: "新しい発言があります"}` を持ちます。復号できなければ固定の通知を表示します。発言者、会話の識別子と本文を暗号化の外に置きません。
 - `HouseApnsEnvelope` は `{v: 1, epk: string, nonce: string, ct: string}` です。`epk` は送信ごとの一時 P-256 公開鍵（非圧縮 X9.63）です。送信の一時秘密鍵と端末の公開鍵の P-256 ECDH の共有秘密から、HKDF-SHA256 で 32 バイトの AES-256-GCM 鍵を導きます。salt は `epk`、端末公開鍵の順に連結した生バイトで、info は ASCII の `natsumi-push-v1` です。AAD は `messageId` の UTF-8、`nonce` は 12 バイトの乱数、`ct` は暗号文に 16 バイトの認証タグを連結したものです。`epk`、`nonce`、`ct` はパディング付きの標準 Base64 です。
-- 暗号化するのは `HouseApnsSpeechPreview` の UTF-8 の JSON です。型は `{origin: string, recipient_id: string, speaker_id: string, speaker: string, text: string, expression?: HouseExpression, images?: number, conversation}` です。`origin` は発行元の家の HTTPS オリジン、`recipient_id` は受け手の人の ID です。`speaker_id` は発言者の住人 ID で、アプリは住人の顔を引くのに使います。`speaker` は発言者の表示名、`text` は本文の先頭 1 行を 200 文字までにしたものです。`images` はあれば添付画像の枚数で、画像そのものは送りません。APNs の JSON 全体が 4096 バイトを超えるなら本文を短くし、それでも収まらなければ送りません。
+- 暗号化するのは `HouseApnsSpeechPreview` の UTF-8 の JSON です。型は `{origin: string, recipient_id: string, speaker_id: string, speaker: string, text: string, expression?: Expression, images?: number, conversation}` です。`origin` は発行元の家の HTTPS オリジン、`recipient_id` は受け手の人の ID です。`speaker_id` は発言者の住人 ID で、アプリは住人の顔を引くのに使います。`speaker` は発言者の表示名、`text` は本文の先頭 1 行を 200 文字までにしたものです。`images` はあれば添付画像の枚数で、画像そのものは送りません。APNs の JSON 全体が 4096 バイトを超えるなら本文を短くし、それでも収まらなければ送りません。
 - `conversation`（`HouseApnsConversation`）は `{kind: "room", room_id: string, room_name: string}`、`{kind: "dm", agent_id: string}`、`{kind: "outing"}` のいずれかです。`room_name` は発言を記録したときの部屋の名前で、暗号化の内側だけに入ります。復号後の題は 1 対 1 なら `speaker`、部屋なら `speaker` と `room_name`、外出先なら `speaker` と「外出先」を「・」でつないだものです。本文には `text` を使い、画像だけの発言では「画像 n 枚」と出します。
 - 通知を押すと、アプリは家と受け手が今のログインと一致することを確かめ、その部屋の会話、1 対 1、または外出先の会話を開きます。外出先の会話が閉じていれば履歴を開きます。部屋には入室しません。履歴は家の API で認証して読みます。復号できないときや、ログインや閲覧権限を確認できないときは、通知の情報だけで会話を開きません。
 

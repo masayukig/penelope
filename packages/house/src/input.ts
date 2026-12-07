@@ -1,12 +1,12 @@
 import {
-  FRAMINGS, HOUSE_CAMERA_SHOT_MAX, HOUSE_EXPRESSIONS, HOUSE_PERSON_STATUS_NOTE_MAX, HOUSE_REPLY_TEXT_MAX, HOUSE_STANDING_IMAGE_MAX_BYTES,
-  HOUSE_STOCK_ORDER_COUNT_MAX, REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX,
-  WARDROBE_ID, WARDROBE_NAME_MAX, WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX, WARDROBE_POSES_MAX, WARDROBE_SAMPLE_MAX_BYTES,
-  type HouseAgentStatus, type HouseApnsRegistrationRequest, type HouseAppTokenRequest, type HouseConversationViewRequest, type HouseExpression, type HouseImage,
-  type Framed, type Framing, type HouseCameraShot, type HouseCameraViewRequest, type HouseLocationUpload, type HouseOutfitChange,
-  type HousePhotoStatus, type HouseReactRequest, type HouseReadRequest, type HouseStockLabel, type HouseStockOrderDraft, type HouseStockProgress,
-  type HouseStockTarget, type HouseSync, type HouseWardrobeCatalog, type HouseWardrobeView,
-  type OutfitRef, type PoseMoods,
+  type Expression, EXPRESSIONS, FRAMINGS, HOUSE_CAMERA_SHOT_MAX, HOUSE_PERSON_STATUS_NOTE_MAX, HOUSE_REPLY_TEXT_MAX,
+  HOUSE_STANDING_IMAGE_MAX_BYTES, HOUSE_STOCK_ORDER_COUNT_MAX, type PhotoStatus,
+  REPLY_IMAGE_MAX_BYTES, REPLY_IMAGES_MAX, WARDROBE_ID, WARDROBE_NAME_MAX, WARDROBE_NAMED_POSES_MAX, WARDROBE_OUTFITS_MAX,
+  WARDROBE_POSES_MAX, WARDROBE_SAMPLE_MAX_BYTES, type HouseAgentStatus, type HouseApnsRegistrationRequest, type HouseAppTokenRequest, type HouseConversationViewRequest,
+  type HouseImage, type Framed, type Framing, type HouseCameraShot, type HouseCameraViewRequest, type HouseLocationUpload,
+  type HouseOutfitChange, type HouseReactRequest, type HouseReadRequest, type HouseStockLabel, type HouseStockOrderDraft, type HouseStockProgress,
+  type HouseStockTarget, type HouseSync, type OutfitRef, type PoseMoods,
+  type WardrobeCatalog, type WardrobeView,
 } from "@penelope/contract";
 import { isEmojiName } from "@penelope/contract/emoji-names";
 
@@ -15,7 +15,7 @@ import type { PersonStatusChange } from "./person-status.ts";
 import { standingWebp } from "./standing-webp.ts";
 
 export type ImageInput = Pick<HouseImage, "name" | "mime_type"> & { data: Buffer };
-export type MessageInput = { text: string; expression?: HouseExpression; images: ImageInput[] };
+export type MessageInput = { text: string; expression?: Expression; images: ImageInput[] };
 export type SpeechInput = MessageInput & { to: string[] };
 export type ReplyInput = MessageInput & { to: unknown };
 export type SyncInput = HouseSync & { ack: string[] };
@@ -96,7 +96,7 @@ function imageOf(value: unknown, index: number, pdf: boolean): ImageInput {
 
 /** A person's speech may carry PDFs too; an agent's reply only images (ADR-0101). */
 function mediaOf(fields: Record<string, unknown>, pdf = false): Omit<MessageInput, "text"> {
-  const expression = HOUSE_EXPRESSIONS.find((candidate) => candidate === fields.expression);
+  const expression = EXPRESSIONS.find((candidate) => candidate === fields.expression);
   return {
     ...(expression === undefined ? {} : { expression }),
     images: fields.images === undefined ? [] : array(fields.images, "images", REPLY_IMAGES_MAX).map((image, index) => imageOf(image, index, pdf)),
@@ -405,7 +405,7 @@ function outfitRef({ id, name }: Record<string, unknown>): OutfitRef {
   return { id: matching(id, "wardrobe ID", WARDROBE_ID), name: label };
 }
 
-export function wardrobeCatalogOf(value: unknown): HouseWardrobeCatalog {
+export function wardrobeCatalogOf(value: unknown): WardrobeCatalog {
   const { avatar_revision, outfits, poses } = object(value, "wardrobe catalog", ["avatar_revision", "outfits", "poses"]);
   const outfitRefs = array(outfits, "catalog outfits", WARDROBE_OUTFITS_MAX).map((item) => {
     const { id, name, sample } = object(item, "catalog outfit", ["id", "name", "sample"]);
@@ -418,8 +418,8 @@ export function wardrobeCatalogOf(value: unknown): HouseWardrobeCatalog {
   return { avatar_revision: matching(avatar_revision, "avatar revision", GIT_TREE), outfits: outfitRefs, poses: poseRefs };
 }
 
-function expressionOf(value: unknown): HouseExpression {
-  const face = HOUSE_EXPRESSIONS.find((expression) => expression === value);
+function expressionOf(value: unknown): Expression {
+  const face = EXPRESSIONS.find((expression) => expression === value);
   if (face === undefined) throw new InvalidInput("invalid face");
   return face;
 }
@@ -428,7 +428,7 @@ function poseMoods({ moods, faceless }: Record<string, unknown>): PoseMoods {
   if (faceless === true && moods === undefined) return { faceless };
   if (faceless !== undefined && faceless !== false) throw new InvalidInput("invalid faceless pose");
   if (moods === undefined) return {};
-  const [first, ...rest] = [...new Set(array(moods, "moods", HOUSE_EXPRESSIONS.length).map(expressionOf))];
+  const [first, ...rest] = [...new Set(array(moods, "moods", EXPRESSIONS.length).map(expressionOf))];
   if (first === undefined) throw new InvalidInput("pose moods must not be empty");
   return { moods: [first, ...rest] };
 }
@@ -445,7 +445,7 @@ function wardrobeMap<T>(value: unknown, label: string, max: number, parse: (valu
   return Object.fromEntries(entries.map(([id, item]) => [matching(id, "wardrobe ID", WARDROBE_ID), parse(item)]));
 }
 
-function wardrobeOf(value: unknown, outfit: OutfitRef | null): HouseWardrobeView {
+function wardrobeOf(value: unknown, outfit: OutfitRef | null): WardrobeView {
   const { outfit_sample, named_poses, source } = object(value, "wardrobe_view", ["outfit_sample", "named_poses", "source"]);
   const { figure, outfits, poses } = object(source, "wardrobe_view.source", ["figure", "outfits", "poses"]);
   const outfitSources = wardrobeMap(outfits, "outfit sources", WARDROBE_OUTFITS_MAX, (item) => matching(item, "outfit digest", SHA256));
@@ -474,7 +474,7 @@ function wardrobeOf(value: unknown, outfit: OutfitRef | null): HouseWardrobeView
   };
 }
 
-function photoStatusOf({ outfit, avatar_revision, wardrobe_view }: Record<string, unknown>): HousePhotoStatus | undefined {
+function photoStatusOf({ outfit, avatar_revision, wardrobe_view }: Record<string, unknown>): PhotoStatus | undefined {
   if (outfit === undefined && avatar_revision === undefined && wardrobe_view === undefined) return;
   const current = outfit === null ? null : outfitRef(object(outfit, "outfit", ["id", "name"]));
   if (wardrobe_view === null) {
