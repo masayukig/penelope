@@ -10,7 +10,7 @@ import type {
   HouseAgentStatus, HouseAppDevicesResponse, HouseCamera, HouseConversationSyncResult, HouseStock, HouseStockUpload, HouseDirectHistory, HouseDirectHistoryWithOutfit, HouseHistory,
   HouseLocationSender, HouseLocationUpload, HouseOutfitChange, HouseOutfitEvent, HouseOutingHistory, HouseOutingHistoryWithOutfit,
   HouseOwnerStock, HousePersonDirectEvent, HousePersonEvent, HousePersonOutingEvent, HousePersonStatus, HousePersonView, HouseReplyResult, HouseRoomHistoryWithOutfit,
-  HouseReactionUpdate, HouseSpeechResult, HouseStockOrder, HouseStockOrderDraft, HouseStockProgressWithOrders, HouseStockWithOrders, HouseStreamReady, HouseSyncResult, HouseView, HouseWardrobeView,
+  HouseReactionUpdate, HouseSpeechResult, HouseStockOrder, HouseStockOrderDraft, HouseStockProgress, HouseStreamReady, HouseSyncResult, HouseView, HouseWardrobeView,
 } from "@penelope/contract";
 import type { SenderCheck } from "@penelope/service-account-auth";
 
@@ -2846,10 +2846,10 @@ function standing(pose: keyof typeof cameraPoses = "wave", outfit: keyof typeof 
   };
 }
 
-async function stockOf(house: Awaited<ReturnType<typeof open>>): Promise<HouseStockWithOrders> {
+async function stockOf(house: Awaited<ReturnType<typeof open>>): Promise<HouseStock> {
   const response = await house.agent("/stock");
   assert.equal(response.status, 200);
-  return await response.json() as HouseStockWithOrders;
+  return await response.json() as HouseStock;
 }
 
 test("a pool replacement retires all used alternatives and can fit after reclaiming their space", async (t) => {
@@ -3113,7 +3113,7 @@ test("the camera shows the last named pose as failed after its drawer becomes id
   const view = { ...cameraView, conversation: { kind: "dm", agent_id: "fern" } };
   await house.agent("/sync", "POST", cameraStatus());
   assert.equal((await house.agent("/stock/progress", "PUT", {
-    state: "idle", items: [{ target: { slot: "named", pose_id: "bow" }, state: "failed" }],
+    ...drawerReport, state: "idle", items: [{ target: { slot: "named", pose_id: "bow" }, state: "failed" }],
   })).status, 204);
   const response = await phone.call("/api/camera/view", "PUT", stream.ready.connection, view);
   assert.equal(response.status, 200);
@@ -3129,7 +3129,7 @@ test("expired drawer progress no longer appears in a new camera view", { timeout
   const view = { ...cameraView, conversation: { kind: "dm", agent_id: "fern" } };
   await house.agent("/sync", "POST", cameraStatus());
   assert.equal((await house.agent("/stock/progress", "PUT", {
-    state: "working", items: [{ target: { slot: "pool", face: "neutral" }, state: "drawing", eta_seconds: 4 }],
+    ...drawerReport, state: "working", items: [{ target: { slot: "pool", face: "neutral" }, state: "drawing", eta_seconds: 4 }],
   })).status, 204);
   const first = await phone.call("/api/camera/view", "PUT", stream.ready.connection, view);
   assert.deepEqual((await first.json() as HouseCamera).residents[0]?.stand?.drawing, { state: "drawing", eta_seconds: 4 });
@@ -3143,7 +3143,7 @@ const ownerStockPath = "/api/agents/fern/stock";
 const orderPath = `${ownerStockPath}/orders`;
 const catalogPath = "/wardrobe/catalog";
 const shirtOrder = { outfit_id: "shirt", face: "neutral", pose_id: "wave", count: 2 } as const;
-const drawerReport: HouseStockProgressWithOrders = {
+const drawerReport: HouseStockProgress = {
   state: "idle", items: [], avatar_revision: "a".repeat(40), mood_face: "neutral",
   targets: { current_mood: 4, other_moods: 1, named: 1 },
 };
@@ -3296,21 +3296,20 @@ test("owner stock authorizes before parsing a draft or order ID", async (t) => {
   }
 });
 
-test("legacy drawer progress stays visible to the owner without unlocking order creation", async (t) => {
+test("the house rejects order creation without valid drawer progress", async (t) => {
   const house = await open(t, undefined, undefined, owned, appOrigin);
   const owner = await house.signInApp();
-  await house.agent("/sync", "POST", cameraStatus());
-  const report = { state: "working", items: [{ target: { slot: "pool", face: "neutral" }, state: "drawing" }] };
-  assert.equal((await house.agent("/stock/progress", "PUT", report)).status, 204);
-  const response = await owner.call(ownerStockPath);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  const snapshot = await response.json() as HouseOwnerStock;
-  assert.equal(snapshot.ordering, "drawer-unsupported");
-  assert.deepEqual(snapshot.drawer, report);
+  assert.equal((await house.agent("/sync", "POST", cameraStatus())).status, 200);
   const order = await owner.call(orderPath, "POST", undefined, shirtOrder);
   assert.equal(order.status, 409);
   assert.deepEqual(await order.json(), { error: "drawer-unsupported" });
+});
+
+test("the house rejects a drawer report without a plan", async (t) => {
+  const house = await orderingHouse(t);
+  const response = await house.agent("/stock/progress", "PUT", { state: "working", items: [] });
+  assert.equal(response.status, 400);
+  assert.deepEqual((await house.ownerStock()).drawer, drawerReport);
 });
 
 test("renewing the same photo lease leaves rev unchanged until the lease lapses", async (t) => {
@@ -3324,7 +3323,7 @@ test("renewing the same photo lease leaves rev unchanged until the lease lapses"
   assert.ok((await stockOf(house)).rev > rev);
 });
 
-test("the extended drawer lease expires independently of fresh photo status", async (t) => {
+test("the drawer lease expires independently of fresh photo status", async (t) => {
   const house = await orderingHouse(t);
   assert.equal((await house.ownerStock()).ordering, "ready");
   house.advance(59_999);
@@ -3349,7 +3348,7 @@ test("the owner sees a saved order blocked by an incompatible source, even offli
   assert.equal(snapshot.status, null);
 });
 
-test("the house rejects duplicate targets in an extended drawer report", async (t) => {
+test("the house rejects duplicate targets in a drawer report", async (t) => {
   const house = await orderingHouse(t);
   const item = { target: { slot: "named", pose_id: "bow" }, state: "queued" };
   const report = await house.agent("/stock/progress", "PUT", { ...drawerReport, items: [item, { ...item, state: "failed" }] });

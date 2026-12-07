@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { DrawerWork, HouseStock, HouseStockOrder, HouseStockProgressWithOrders, HouseStockUpload, HouseStockWithOrders } from "@penelope/contract";
+import type { DrawerWork, HouseStock, HouseStockOrder, HouseStockProgress, HouseStockUpload } from "@penelope/contract";
 
 import { Drawer, type DrawInput } from "../src/drawer.ts";
 
@@ -39,7 +39,8 @@ function setup(t: TestContext) {
     return git("rev-parse", "HEAD:avatar");
   }
   const work: DrawerWork = { rev: 1, avatar_revision: commit(), mood_face: null, trials: [] };
-  const stock: HouseStock = { rev: 1, retries: 0, pictures: [], camera: { open: true, waiting_poses: ["wave"] }, size: 0, max_size: 1000 };
+  const stock: HouseStock = { rev: 1, retries: 0, pictures: [], camera: { open: true, waiting_poses: ["wave"] },
+    size: 0, max_size: 1000, orders: [], stock_full: false };
   const stop = new AbortController();
   let now = 1_800_000_000_000;
   const requests: { path: string; body: string }[] = [];
@@ -112,7 +113,8 @@ const raincoatOrder: HouseStockOrder = {
 
 function withOrders(t: TestContext, orders: HouseStockOrder[], stocked = true) {
   const rig = setup(t);
-  const stock: HouseStockWithOrders = Object.assign(rig.stock, { orders, stock_full: false });
+  const { stock } = rig;
+  stock.orders = orders;
   const houseGet = rig.houseGet;
   let polls = 0;
   rig.houseGet = (wait) => {
@@ -202,9 +204,9 @@ test("refreshes progress within 20 seconds across consecutive drawings for the s
       rig.advance(14_000);
       t.mock.timers.tick(14_000);
     } else {
-      // The timer can fire before the wall clock reaches the deduplication cutoff.
-      rig.advance(14_999);
-      t.mock.timers.tick(15_000);
+      // The heartbeat fires just before the wall clock reaches the deduplication cutoff.
+      rig.advance(999);
+      t.mock.timers.tick(1_000);
       rig.advance(6_001);
       t.mock.timers.tick(6_001);
     }
@@ -293,11 +295,10 @@ test("507 pauses stock drawing without deleting pictures, and resumes after spac
     for (const id of ids) writeFileSync(join(rig.memory, "avatar", dir, `${id}.webp`), "sample");
   }
   rig.work.avatar_revision = rig.commit();
-  rig.stock.size = 900;
   let polls = 0;
   rig.houseGet = (wait) => {
     if (wait && ++polls === 2) {
-      rig.stock.size = 800;
+      rig.stock.stock_full = false;
       rig.stock.rev++;
     }
     return new Response(JSON.stringify(rig.stock));
@@ -305,8 +306,12 @@ test("507 pauses stock drawing without deleting pictures, and resumes after spac
   let uploads = 0;
   rig.write = (path, body) => {
     if (!path.includes("pictures/")) return write(path, body);
-    if (++uploads === 1) return Response.json({ error: "stock-full" }, { status: 507 });
-    assert.equal(rig.stock.size, 800);
+    if (++uploads === 1) {
+      rig.stock.stock_full = true;
+      rig.stock.rev++;
+      return Response.json({ error: "stock-full" }, { status: 507 });
+    }
+    assert.equal(rig.stock.stock_full, false);
     rig.stop.abort();
     return write(path, body);
   };
@@ -365,15 +370,14 @@ test("an unavailable renderer backs off and the house shows unavailable until dr
   assert.ok(rig.requests.some(({ path, body }) => path.endsWith("progress") && JSON.parse(body).state === "unavailable"));
 });
 
-test("a house without orders gets the legacy progress body", async (t) => {
+test("a stock response without orders does not start stock work", async (t) => {
   const rig = setup(t);
-  const write = rig.write;
-  rig.write = (path, body) => {
-    if (path.endsWith("/progress")) rig.stop.abort();
-    return write(path, body);
-  };
+  const { rev, retries, pictures, camera, size, max_size } = rig.stock;
+  rig.houseGet = () => Response.json({ rev, retries, pictures, camera, size, max_size });
+  rig.onWait = () => rig.stop.abort();
   await rig.run();
-  assert.deepEqual(Object.keys(JSON.parse(rig.requests[0]!.body)).sort(), ["items", "state"]);
+  assert.deepEqual(rig.draws, []);
+  assert.deepEqual(rig.requests, []);
 });
 
 test("replenishes before drawing eligible orders in received order for their requested clothes and face", async (t) => {
@@ -561,7 +565,7 @@ test("stale-order discards the picture without delaying another eligible attempt
 });
 
 for (const state of ["idle", "unavailable"] as const) {
-  test(`an ${state} order-capable drawer reports its plan again while the house long poll is open`, async (t) => {
+  test(`an ${state} drawer reports its plan again while the house long poll is open`, async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] });
     const { rig } = withOrders(t, state === "idle" ? [] : [{ ...raincoatOrder }]);
     rig.draw = async () => { throw new Error("renderer offline"); };
@@ -575,7 +579,7 @@ for (const state of ["idle", "unavailable"] as const) {
       return houseGet(wait);
     };
     await rig.run();
-    const reports: HouseStockProgressWithOrders[] = rig.requests.filter(({ path }) => path.endsWith("/progress")).map(({ body }) => JSON.parse(body));
+    const reports: HouseStockProgress[] = rig.requests.filter(({ path }) => path.endsWith("/progress")).map(({ body }) => JSON.parse(body));
     const report = { state, avatar_revision: rig.work.avatar_revision, mood_face: "neutral", targets: { current_mood: 2, other_moods: 0, named: 1 },
       items: state === "idle" ? [] : [{ target: { slot: "order", order_id: raincoatOrder.id }, state: "queued" }] };
     assert.deepEqual(reports.slice(state === "idle" ? 0 : 1), [report, report]);
@@ -590,7 +594,7 @@ test("order progress puts drawing before queued work and failures last", async (
     return image;
   };
   await rig.run();
-  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgressWithOrders;
+  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgress;
   assert.deepEqual(report.items, [
     { target: { slot: "named", pose_id: "wave" }, state: "drawing" },
     { target: { slot: "order", order_id: raincoatOrder.id }, state: "queued" },
@@ -684,7 +688,7 @@ test("a faceless pool drawing moves to the new mood target before upload", async
     return write(path, body);
   };
   await rig.run();
-  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgressWithOrders;
+  const report = JSON.parse(rig.requests.filter(({ path }) => path.endsWith("/progress")).at(-1)!.body) as HouseStockProgress;
   assert.deepEqual(report.items.filter(({ state }) => state === "drawing"), [{ target: { slot: "pool", face: "happy" }, state: "drawing" }]);
 });
 
@@ -693,7 +697,7 @@ test("progress does not advertise an avatar revision without a usable plan", asy
   rmSync(join(rig.memory, "avatar/sdctl-params.yaml"));
   rig.work.avatar_revision = rig.commit();
   await rig.run();
-  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgressWithOrders;
+  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgress;
   assert.equal(report.avatar_revision, null);
 });
 
@@ -701,7 +705,7 @@ test("progress omits queued orders when the house reports full stock", async (t)
   const { rig, stock } = withOrders(t, [{ ...raincoatOrder }]);
   stock.stock_full = true;
   await rig.run();
-  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgressWithOrders;
+  const report = JSON.parse(rig.requests.find(({ path }) => path.endsWith("/progress"))!.body) as HouseStockProgress;
   assert.deepEqual(report.items, []);
 });
 
