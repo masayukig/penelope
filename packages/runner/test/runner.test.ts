@@ -10,7 +10,7 @@ import { newSessionFile, writeState } from "../src/pi.ts";
 import { FOLDING, foldAskInput } from "../src/prompts.ts";
 import { type FakeBackend, until } from "./fake-backend.ts";
 import { MODEL, OTHER_MODEL, PROVIDER, type Answer, type Call, type Script } from "./fake-model.ts";
-import { acked, activities, closers, heartbeat, ui, world } from "./world.ts";
+import { acked, activities, closers, heartbeat, posts, ui, world } from "./world.ts";
 
 before(() => { process.env.TZ = "UTC"; });
 
@@ -48,27 +48,6 @@ function nightly(seq: number, reviewDate?: string): DeliveredEvent {
 function events(input: string): (TurnLine & Record<string, unknown>)[] {
   const block = /^<events>\n([\s\S]*)\n<\/events>$/.exec(input)?.[1];
   return block === undefined ? [] : block.split("\n").map((line) => JSON.parse(line) as TurnLine & Record<string, unknown>);
-}
-
-/**
- * The POSTs the backend received, each as its path and body as they came, with
- * the turn and tool call IDs numbered in the order they first appear, every
- * activity's time as `<at>`, and the reads' `day` as `<day>`.
- */
-function posts(fake: FakeBackend, day: string): string[] {
-  const turns = new Map<string, string>();
-  const calls = new Map<string, string>();
-  return fake.received.filter(({ method }) => method === "POST").map(({ path, text }) => `${path} ${text
-    .replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => {
-      if (!turns.has(id)) turns.set(id, `turn-${turns.size + 1}`);
-      return turns.get(id)!;
-    })
-    .replace(/"call_id":"([^"]*)"/g, (_, id: string) => {
-      if (!calls.has(id)) calls.set(id, `call-${calls.size + 1}`);
-      return `"call_id":"${calls.get(id)!}"`;
-    })
-    .replace(/"at":"[^"]*"/g, '"at":"<at>"')
-    .replace(`"memory_reads":{"day":"${day}"`, '"memory_reads":{"day":"<day>"')}`);
 }
 
 /** The `day` of the one rotation's reads, checked to be a UTC date between `startDay` and now. */
@@ -109,6 +88,136 @@ test("an event becomes a turn; the reply, the activities, the turn's end and the
 
   const order = fake.order().filter((r) => r === "POST /v1/turns/end" || r === "POST /v1/events/ack");
   assert.deepEqual(order, ["POST /v1/turns/end", "POST /v1/events/ack"]);
+});
+
+// Guards against: a day turn sending the backend something else, or in another order.
+test("a day turn sends the backend its activities, the request before folding's, its end and the ack, in that order", async () => {
+  const { fake, start } = await world();
+  await start((call) => {
+    if (call.lastRole !== "user") return {};
+    if (call.lastText.includes(foldAskInput())) return { text: "noted", tokens: 12_345 };
+    return { thinking: "they said hello", calls: [{ tool: "reply", args: { text: "hi" } }], tokens: 8_000 };
+  });
+  fake.push(ui(1, "hello"));
+  await until(() => acked(fake).includes(1));
+
+  // The reply itself goes to the backend beside the activities, in no fixed order with them.
+  assert.deepEqual(posts(fake).filter((line) => !line.startsWith("/v1/agent/reply ")), [
+    '/v1/activity {"agent":"main","activities":[{"kind":"turn_start","at":"<at>","turn_id":"turn-1"}]}',
+    '/v1/activity {"agent":"main","activities":[{"at":"<at>","turn_id":"turn-1","kind":"thinking","text":"they said hello"}]}',
+    '/v1/activity {"agent":"main","activities":[{"at":"<at>","turn_id":"turn-1","kind":"tool_call","call_id":"call-1","name":"reply","arguments":{"text":"hi"}}]}',
+    '/v1/activity {"agent":"main","activities":[{"kind":"house_reply","turn_id":"turn-1","at":"<at>","speech_id":"r-1"}]}',
+    '/v1/activity {"agent":"main","activities":[{"at":"<at>","turn_id":"turn-1","kind":"tool_result","call_id":"call-1","is_error":false,'
+      + '"output":"Sent to your owner (lee) in a direct conversation, id r-1."}]}',
+    '/v1/activity {"agent":"main","activities":[{"at":"<at>","turn_id":"turn-1","kind":"message","text":"noted"}]}',
+    '/v1/activity {"agent":"main","activities":[{"kind":"turn_end","at":"<at>","turn_id":"turn-1"}]}',
+    '/v1/turns/end {"agent":"main","turn_id":"turn-1","result":"done","seqs":[1],"context":{"tokens":12345,"context_window":200000}}',
+    '/v1/events/ack {"agent":"main","seqs":[1]}',
+  ]);
+});
+
+// Guards against: Pi's run that an extension starts after a turn ended being recorded into that turn.
+test("a run an extension starts while the ended turn settles its trial is not recorded in that turn", async () => {
+  const { fake, start, config, calls } = await world({ turnFold: false });
+  await mkdir(join(config.memoryDir, "extensions"));
+  // Once the turn is done, the extension starts a run of its own when the trial's result is being written.
+  await writeFile(join(config.memoryDir, "extensions", "index.ts"), `
+    import { watch } from "node:fs";
+    export default function (pi) {
+      let armed = false;
+      pi.on("agent_settled", () => {
+        if (armed) return;
+        armed = true;
+        const watcher = watch(${JSON.stringify(config.home)}, { persistent: false }, (_, name) => {
+          if (name !== ".penelope-extension-trials.json.tmp") return;
+          watcher.close();
+          pi.sendUserMessage("the extension's input");
+        });
+      });
+    }
+  `);
+  await start((call) => call.lastText === "the extension's input"
+    ? { text: "the extension's answer", tokens: 9_000 }
+    : { text: "the answer to hello", tokens: 1_000 });
+  fake.push(ui(1, "hello"));
+  await until(() => acked(fake).includes(1));
+  await until(() => calls.length === 2);
+
+  assert.deepEqual(activities(fake).filter((a) => a.kind === "message").map((a) => a.text), ["the answer to hello"]);
+  assert.deepEqual((fake.sent("POST", "/v1/turns/end") as TurnEndRequest[]).map((end) => end.context?.tokens), [1_000]);
+});
+
+/** A promise and the function that resolves it. */
+function opened(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+// Guards against: a turn's start reaching the backend before an activity of the turn before it.
+test("the next turn's start waits for a late house reply of the turn before", async (t) => {
+  const { fake, start, config, calls } = await world({ turnFold: false });
+  const url = await fake.url;
+  const fetch = globalThis.fetch;
+  const replyHeld = opened();
+  const runDone = opened();
+  const firstEnding = opened();
+  let first: string | undefined;
+  let secondStart: Promise<Response> | undefined;
+  // The extension reaches the test through a global: it runs in the runner's process.
+  const globals = globalThis as typeof globalThis & { lateReply?: EventTarget };
+  const signals = globals.lateReply = new EventTarget();
+  signals.addEventListener("done", () => runDone.resolve(), { once: true });
+  t.after(() => {
+    delete globals.lateReply;
+    runDone.resolve();
+    replyHeld.resolve();
+  });
+  // The first turn's turn_end is answered only after the extension's run replied; that reply's activity is held.
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === `${url}/v1/activity` && typeof init?.body === "string") {
+      const [activity] = (JSON.parse(init.body) as { activities: { kind: string; turn_id: string }[] }).activities;
+      if (activity!.kind === "turn_start") {
+        if (first === undefined) first = activity!.turn_id;
+        else return secondStart = fetch(input, init);
+      }
+      if (activity!.kind === "turn_end" && activity!.turn_id === first) {
+        firstEnding.resolve();
+        await runDone.promise;
+      }
+      if (activity!.kind === "house_reply") await replyHeld.promise;
+    }
+    return fetch(input, init);
+  });
+  await mkdir(join(config.memoryDir, "extensions"));
+  await writeFile(join(config.memoryDir, "extensions", "index.ts"), `
+    export default function (pi) {
+      let settled = 0;
+      pi.on("agent_settled", () => {
+        settled++;
+        if (settled === 1) globalThis.lateReply.addEventListener("run", () => pi.sendUserMessage("the extension's input"), { once: true });
+        if (settled === 2) globalThis.lateReply.dispatchEvent(new Event("done"));
+      });
+    }
+  `);
+  await start((call) => call.lastText === "the extension's input"
+    ? { calls: [{ tool: "reply", args: { text: "a late message" } }] }
+    : { text: "done" });
+  fake.push(ui(1, "hello"));
+  await firstEnding.promise;
+  signals.dispatchEvent(new Event("run"));
+  await until(() => acked(fake).includes(1));
+  fake.push(ui(2, "next"));
+  await until(() => calls.some((call) => call.lastText.includes("next")));
+  await secondStart;
+  replyHeld.resolve();
+  await until(() => acked(fake).includes(2));
+  await until(() => activities(fake).some((a) => a.kind === "house_reply"));
+
+  assert.deepEqual(
+    activities(fake).filter((a) => a.kind === "turn_start" || a.kind === "house_reply").map((a) => [a.kind, a.turn_id === first ? 1 : 2]),
+    [["turn_start", 1], ["house_reply", 1], ["turn_start", 2]],
+  );
 });
 
 test("mood without a face is rejected before reaching the backend", async () => {

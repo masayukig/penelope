@@ -15,7 +15,6 @@ import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type AgentSession, calculateContextTokens, type ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import type {
-  Activity,
   ContextUsage,
   ControlPayload,
   DeliveredEvent,
@@ -27,7 +26,6 @@ import type {
 } from "@penelope/contract";
 import { type Backend, BackendError, type HouseConnection } from "@penelope/sandbox-client";
 
-import { TurnRecorder } from "./activities.ts";
 import { ANSWER_REMINDER, AnswerReminder } from "./answer-reminder.ts";
 import type { Config } from "./config.ts";
 import { type Connector, readConnectors } from "./connectors.ts";
@@ -53,6 +51,7 @@ import {
 import { foldAskInput, type Places, readPromptFiles, systemPrompt } from "./prompts.ts";
 import { SubAgents } from "./subagents.ts";
 import { backendTools, jobTools, subAgentTools } from "./tools.ts";
+import { Activities, Turn } from "./turn.ts";
 import { formatEvents, withRunnerNotes } from "./turn-input.ts";
 
 export interface RunnerOptions {
@@ -70,21 +69,18 @@ export interface RunnerOptions {
 /** How a turn went, as its end tells the backend (docs/sandbox-api.md, "ターンの結果ときっかけ"). */
 type Outcome = Required<Pick<TurnEndRequest, "result">> & Pick<TurnEndRequest, "reason">;
 
-interface TurnOptions {
-  /** The initial events; events join an ordinary turn only. */
-  events?: DeliveredEvent[];
-  /** For a turn of the nightly switch: its control event and step. The turn is not ordinary. */
-  night?: { seq: number; stage: NightTurnStage };
-  afterCommit?: (turnId: string) => Promise<void>;
-  images?: ImageContent[];
-}
+/** What a turn is made of: events of her day, or a step of the nightly switch. */
+type TurnKind =
+  | { day: DeliveredEvent[]; images?: ImageContent[] }
+  | { night: { seq: number; stage: NightTurnStage }; afterCommit?: (turnId: string) => Promise<void> };
 
-interface Turn {
+/** A turn of her day under way: the events that come during it join it. */
+interface DayTurn {
   session: AgentSession;
   seqs: number[];
   /** The steers and follow-ups handed to Pi during the turn, until Pi has them. */
   queued: Promise<unknown>[];
-  answers: AnswerReminder | undefined;
+  answers: AnswerReminder;
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -114,14 +110,15 @@ export class Runner {
 
   private session: OpenSession | undefined;
   private state: SessionState | undefined;
+  /** The turn under way, which a reply is recorded in. */
   private turn: Turn | undefined;
-  /** The id of the turn under way, for a reply to carry. */
-  private turnId: string | undefined;
+  private day: DayTurn | undefined;
+  /** Her turns' activities, one after another across turns. */
+  private readonly activities: Activities;
   /** Events being handled or handled: a second delivery of one is dropped. */
   private readonly taken = new Set<number>();
   private readonly inbox: DeliveredEvent[] = [];
   private wake: (() => void) | undefined;
-  private sending: Promise<void> = Promise.resolve();
   /** While the request before folding is answered, no tool runs. */
   private asking = false;
   /** How many ended turns the last model call had folded. */
@@ -133,6 +130,7 @@ export class Runner {
     this.backend = options.backend;
     this.house = options.house;
     this.log = options.log ?? ((line) => process.stderr.write(`${line}\n`));
+    this.activities = new Activities(this.backend, this.log);
     this.backend.beforeTurnEnd(() => shareMemory(this.config.memoryDir, this.log));
     this.extensionTrials = new MemoryExtensionTrials(join(this.config.home, ".penelope-extension-trials.json"), this.log);
     const turnModels = new TurnModels(options.modelRuntime, this.backend, this.log);
@@ -162,7 +160,8 @@ export class Runner {
           home: this.config.home,
           ...(this.house ? { house: this.house } : {}),
           recordHouseReply: (speech_id) => {
-            if (this.turnId) this.send({ kind: "house_reply", turn_id: this.turnId, at: new Date().toISOString(), speech_id });
+            const turn = this.turn;
+            turn?.send({ kind: "house_reply", turn_id: turn.id, at: new Date().toISOString(), speech_id });
           },
         }),
         ...subAgentTools(this.subAgents), ...jobTools(this.jobs, options.config.jobs),
@@ -281,7 +280,7 @@ export class Runner {
 
   /** Into the running turn when there is one, else into the inbox for the next. */
   private deliver(events: DeliveredEvent[]): void {
-    const turn = this.turn;
+    const turn = this.day;
     const control = events.some((event) => event.source === "control");
     if (!turn || control || this.inbox.length > 0) {
       this.inbox.push(...events);
@@ -295,7 +294,7 @@ export class Runner {
     const steer = events.some((event) => event.delivery === "now");
     turn.queued.push(
       this.input(events).then(([text, images]) => {
-        turn.answers?.input(text, events);
+        turn.answers.input(text, events);
         return steer ? turn.session.steer(text, images) : turn.session.followUp(text, images);
       }),
     );
@@ -328,17 +327,8 @@ export class Runner {
       const until = this.inbox.findIndex((event) => event.source === "control");
       const events = this.inbox.splice(0, until < 0 ? this.inbox.length : until);
       const [text, images] = await this.input(events);
-      await this.turnOf(this.session!.session, text, {
-        events,
-        ...(images ? { images } : {}),
-      });
+      await this.turnOf(this.session!.session, text, { day: events, ...(images ? { images } : {}) });
     }
-  }
-
-  private send(activity: Activity): void {
-    this.sending = this.sending
-      .then(() => this.backend.activity([activity]))
-      .catch((error: unknown) => this.log(`activity not sent: ${(error as Error).message}`));
   }
 
   /**
@@ -348,23 +338,28 @@ export class Runner {
    * finished attempt. The end tells how the turn went and what was handed into it, for
    * the activity record (ADR-0038); that is also what this returns.
    *
-   * An ordinary turn is one of her day's session, made of events: events can
-   * join it, and when it ends it is marked so that it is folded from then on
+   * A turn of her day is made of events, in her session: events can join it,
+   * and when it ends it is marked so that it is folded from then on
    * (ADR-0015). The request before folding is for turns that called a tool
-   * but wrote no text (ADR-0071). The nightly turns are not ordinary.
+   * but wrote no text (ADR-0071). The nightly turns are none of that.
    */
-  private async turnOf(session: AgentSession, input: string, options: TurnOptions = {}): Promise<Outcome & { turn_id: string }> {
-    const { night, images } = options;
-    const ordinary = night === undefined;
+  private async turnOf(session: AgentSession, input: string, kind: TurnKind): Promise<Outcome & { turn_id: string }> {
     const main = this.session?.session === session ? this.session : undefined;
+    let day: DayTurn | undefined;
+    let handed: Pick<TurnEndRequest, "seqs" | "night">;
+    if ("day" in kind) {
+      day = { session, seqs: kind.day.map((event) => event.seq), queued: [], answers: new AnswerReminder() };
+      day.answers.input(input, kind.day);
+      handed = { seqs: day.seqs };
+    } else {
+      handed = { night: kind.night };
+    }
     const previous = lastAssistant(session.messages);
     const previousModelError = previous?.stopReason === "error" ? modelError(previous) : undefined;
-    const answers = ordinary && main && options.events ? new AnswerReminder() : undefined;
-    if (options.events) answers?.input(input, options.events);
     let preparing: string | undefined;
     try {
       const notices = await main?.beforeTurn() ?? [];
-      const status = ordinary && main
+      const status = day
         ? await this.backend.status(AbortSignal.timeout(5_000)).catch((error: unknown) => {
           if (!(error instanceof BackendError && error.status === 404)) this.log(`status not read: ${failure(error)}`);
           return undefined;
@@ -374,14 +369,12 @@ export class Runner {
     } catch (error) {
       preparing = `Could not reload extensions: ${failure(error)}`;
     }
-    const recorder = new TurnRecorder(randomUUID(), () => new Date().toISOString(), (activity) => this.send(activity));
     let spoke = false;
     let called = false;
     let compactions = 0;
     let context: ContextUsage | undefined;
-    const unsubscribe = session.subscribe((event) => {
-      recorder.handle(event);
-      answers?.observe(event);
+    const turn = new Turn(randomUUID(), session, this.backend, this.activities, this.log, (event) => {
+      day?.answers.observe(event);
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
         spoke ||= event.assistantMessageEvent.content.trim() !== "";
       } else if (event.type === "message_update" && event.assistantMessageEvent.type === "toolcall_end") {
@@ -389,7 +382,7 @@ export class Runner {
       } else if (event.type === "compaction_end" && event.result && !event.aborted) {
         compactions++;
         context = undefined;
-      } else if (ordinary && main && event.type === "message_end" && event.message.role === "assistant") {
+      } else if (day && event.type === "message_end" && event.message.role === "assistant") {
         const { stopReason, usage } = event.message;
         const tokens = calculateContextTokens(usage);
         const context_window = session.model?.contextWindow;
@@ -400,10 +393,8 @@ export class Runner {
         }
       }
     });
-    const turn: Turn = { session, seqs: options.events?.map((event) => event.seq) ?? [], queued: [], answers };
-    this.turnId = recorder.turnId;
+    this.turn = turn;
     this.folded = 0;
-    recorder.start();
     let failed = false;
     let thrown: string | undefined;
     let asked = false;
@@ -413,74 +404,64 @@ export class Runner {
       if (this.stopping) throw new Error("The runner was stopping.");
       await this.setup.turnModels.prepare(session);
       if (this.stopping) throw new Error("The runner was stopping.");
-      if (ordinary) this.turn = turn;
+      this.day = day;
+      const queued = day?.queued ?? [];
       let text = input;
-      let withImages = images;
+      let images = "day" in kind ? kind.images : undefined;
       for (;;) {
-        await session.prompt(text, withImages ? { images: withImages } : undefined);
-        withImages = undefined;
+        await session.prompt(text, images ? { images } : undefined);
+        images = undefined;
         // Pi may have finished before a steer or follow-up reached it; what is
         // left in its queue is run as a prompt of the same turn.
         let count = 0;
-        while (count !== turn.queued.length) {
-          count = turn.queued.length;
-          await Promise.allSettled(turn.queued);
+        while (count !== queued.length) {
+          count = queued.length;
+          await Promise.allSettled(queued);
         }
         if (session.pendingMessageCount === 0) break;
         const { steering, followUp } = session.clearQueue();
         text = [...steering, ...followUp].join("\n\n");
       }
       // Like the fold request, this is part of the turn but takes no new events.
-      if (ordinary) this.turn = undefined;
-      if (answers && !this.stopping && this.outcome(session, undefined).result === "done") {
-        const notice = answers.notice();
+      this.day = undefined;
+      if (day && !this.stopping && this.outcome(session, undefined).result === "done") {
+        const notice = day.answers.notice();
         if (notice !== undefined) {
-          remindedAt = answers.toolCalls;
+          remindedAt = day.answers.toolCalls;
           await session.sendCustomMessage({ customType: ANSWER_REMINDER, content: notice, display: false }, { triggerTurn: true });
         }
       }
     } catch (error) {
       failed = true;
       thrown = failure(error);
-      this.log(`turn ${recorder.turnId} failed: ${thrown}`);
+      this.log(`turn ${turn.id} failed: ${thrown}`);
     } finally {
-      if (ordinary) this.turn = undefined;
+      this.day = undefined;
     }
     let outcome = this.outcome(session, thrown);
-    if (answers && remindedAt !== undefined) this.log(answers.result(remindedAt, outcome.result));
-    if (ordinary && !failed) {
+    if (day && remindedAt !== undefined) this.log(day.answers.result(remindedAt, outcome.result));
+    if (day && !failed) {
       if (remindedAt === undefined && outcome.result === "done" && this.config.turnFold && called && !spoke && !this.stopping) {
         asked = true;
-        const asking = this.outcome(session, await this.ask(session, recorder.turnId));
+        const asking = this.outcome(session, await this.ask(session, turn.id));
         if (asking.result !== "done") {
           outcome = { ...asking, reason: `The request before folding: ${asking.reason ?? ""}` };
         }
       }
       await session.sendCustomMessage({ customType: TURN_END, content: "", display: false });
     }
-    unsubscribe();
+    turn.stopRecording();
     await main?.finishTurn(outcome.result);
-    this.log(`turn ${recorder.turnId}: folded ${this.folded}, asked ${asked ? "yes" : "no"}, compactions ${compactions}`);
-    recorder.end();
-    await this.sending;
-    this.turnId = undefined;
-    try {
-      const { afterCommit } = options;
-      await this.backend.turnEnd({
-        turn_id: recorder.turnId,
-        ...outcome,
-        ...(ordinary ? { seqs: turn.seqs } : { night }),
-        ...(context === undefined ? {} : { context }),
-      }, afterCommit && (() => afterCommit(recorder.turnId)));
-    } catch (error) {
-      this.log(`turn end not sent: ${failure(error)}`);
-    }
+    this.log(`turn ${turn.id}: folded ${this.folded}, asked ${asked ? "yes" : "no"}, compactions ${compactions}`);
+    await turn.end({ ...outcome, ...handed, ...(context === undefined ? {} : { context }) }, "night" in kind ? kind.afterCommit : undefined);
+    this.turn = undefined;
+    const seqs = day?.seqs ?? [];
     if (failed) {
-      for (const seq of turn.seqs) this.taken.delete(seq);
+      for (const seq of seqs) this.taken.delete(seq);
     } else {
-      await this.ack(turn.seqs);
+      await this.ack(seqs);
     }
-    return { ...outcome, turn_id: recorder.turnId };
+    return { ...outcome, turn_id: turn.id };
   }
 
   /**
