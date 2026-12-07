@@ -6,8 +6,8 @@
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { dayIn, type MemoryReadsSnapshot, type NightStages, type NightTurnReport, type NightTurnStage, type TurnResult } from "@penelope/contract";
+import type { Backend } from "@penelope/sandbox-client";
 
-import type { Backend } from "./backend.ts";
 import { memoryMap } from "./memory-map.ts";
 import { MemoryMoves, repairMemoryReferences } from "./memory-moves.ts";
 import { type MemoryRead, memoryReads, NIGHT_REFLECTION } from "./memory-reads.ts";
