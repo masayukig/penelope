@@ -188,11 +188,11 @@ func TestAReloadKeepsTheConfigurationWhenTheNewOneCannotBeServed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sentinel.yaml")
 	first := sentinelConfig(ca, "127.0.0.1:53", "")
 	writeConfig(t, path, first)
-	cfg, err := config.Load(path)
+	r, err := newReloader(path, []byte(first), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newReloader(path, cfg, slog.New(slog.DiscardHandler))
+	cfg := r.current()
 
 	if r.check() {
 		t.Error("an unchanged file was taken as a new configuration")
@@ -221,6 +221,22 @@ func TestAReloadKeepsTheConfigurationWhenTheNewOneCannotBeServed(t *testing.T) {
 	}
 	if r.check() || r.current().Default != config.Deny {
 		t.Error("a file that went away replaced the configuration in use")
+	}
+}
+
+func TestFirstReloadAppliesConfigurationChangedDuringStartup(t *testing.T) {
+	ca := testca.New(t)
+	path := filepath.Join(t.TempDir(), "sentinel.yaml")
+	first := sentinelConfig(ca, "127.0.0.1:53", "")
+	writeConfig(t, path, first+"default: deny\n")
+	r, err := newReloader(path, []byte(first), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := r.check()
+	if got := r.current().Default; !changed || got != config.Deny {
+		t.Errorf("first reload: changed = %v, Default = %q; want true, deny", changed, got)
 	}
 }
 
