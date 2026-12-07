@@ -1056,6 +1056,41 @@ test("the house does not queue wakes while the resident is organizing memories",
   assert.equal((await wakeSync(house)).wake_pending, undefined);
 });
 
+test("a queued wake takes one place in the sync window ahead of room deliveries", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "sam" });
+  const { cookie } = await house.signIn();
+  assert.equal((await house.agent("/rooms/living/enter", "POST")).status, 200);
+  await wakeSync(house);
+  assert.equal((await house.request(wakePath, { cookie, origin }, "POST", { wake_at })).status, 202);
+  for (let i = 0; i < 25; i++) {
+    assert.equal((await house.request("/v1/agent/rooms/living/enter", { "x-test-agent": "ivy" }, "POST")).status, 200);
+    assert.equal((await house.request("/v1/agent/room", { "x-test-agent": "ivy" }, "DELETE")).status, 204);
+  }
+  const window = await wakeSync(house);
+  assert.ok(window.wake_pending);
+  assert.equal(window.pending.length, 49);
+  const next = await wakeSync(house, "fern", sleeping, [...window.pending.map(({ event }) => event.id), window.wake_pending.id]);
+  assert.equal(next.wake_pending, undefined);
+  assert.equal(next.pending.length, 1);
+});
+
+test("a failed sync that no longer matches the sleep keeps the unacknowledged wake", async (t) => {
+  const database = databaseFile(t);
+  const house = await open(t, database, undefined, { owner_login: "lee" });
+  const { cookie } = await house.signIn();
+  await wakeSync(house);
+  assert.equal((await house.request(wakePath, { cookie, origin }, "POST", { wake_at })).status, 202);
+  const queued = (await wakeSync(house)).wake_pending;
+  assert.ok(queued);
+  const db = new DatabaseSync(database);
+  t.after(() => db.close());
+  db.exec("ALTER TABLE person_status_pending RENAME TO person_status_pending_away");
+  const failed = await house.request("/v1/agent/sync", { "x-test-agent": "fern" }, "POST", { protocol: 3, status: awake });
+  assert.equal(failed.status, 500);
+  db.exec("ALTER TABLE person_status_pending_away RENAME TO person_status_pending");
+  assert.deepEqual((await wakeSync(house)).wake_pending, queued);
+});
+
 const companionsPath = "/api/outing/companions";
 
 async function outingSync(house: Awaited<ReturnType<typeof open>>, id = "fern", status = awake, ack?: string[]) {
