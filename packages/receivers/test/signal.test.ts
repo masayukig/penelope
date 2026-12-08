@@ -332,7 +332,7 @@ describe("the Signal plugin against signal-cli", () => {
     await cli.listen();
     const lines: string[] = [];
     const connection = signalPlugin({ backoffMs: () => 10 }).create({ ...SETTINGS, groups: { family: GROUP }, names: ["iori"], socket: cli.path, typing_seconds: 0.05 }, env);
-    const handle = connection.start({ deliver: async () => true, log: (line) => lines.push(line), now: () => new Date() });
+    const handle = connection.start({ ...UNUSED_IO, deliver: async () => true, log: (line) => lines.push(line), now: () => new Date() });
     try {
       await until(() => cli.clients.length === 1 && lines.includes("connected"));
       cli.push(inGroup({ message: "chatting" }));
@@ -361,7 +361,7 @@ describe("the Signal plugin against signal-cli", () => {
     const sendSocket = join(dir, "typing-send.sock");
     const OWNER_UUID = "0b0e5b1c-1111-4222-8333-444455556666";
     const connection = signalPlugin({ backoffMs: () => 10 }).create({ ...SETTINGS, senders: [OWNER_UUID], socket: cli.path, send_socket: sendSocket, typing_seconds: 0.2 }, env);
-    const handle = connection.start({ deliver: async () => true, log: (line) => lines.push(line), now: () => new Date() });
+    const handle = connection.start({ ...UNUSED_IO, deliver: async () => true, log: (line) => lines.push(line), now: () => new Date() });
     try {
       await until(() => lines.includes("connected"));
       cli.push({ ...message({ message: "hi" }), sourceUuid: OWNER_UUID });
