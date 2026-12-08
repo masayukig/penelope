@@ -391,6 +391,7 @@ describe("the Signal plugin while the intake refuses or it stops", () => {
     const sendSocket = join(dir, "own-send.sock");
     const connection = signalPlugin({ backoffMs: () => 5 }).create({ ...SETTINGS, groups: { family: GROUP }, socket: cli.path, send_socket: sendSocket }, env);
     const handle = connection.start({
+      ...UNUSED_IO,
       deliver: async (events) => {
         if (refusals-- > 0) return false; // a backend restarting
         delivered.push(...events);
