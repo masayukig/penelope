@@ -4,6 +4,7 @@
 // sub-agent's name, the limits of a reply's images and of the activity record.
 export * from "./agents.ts";
 export * from "./heartbeat.ts";
+export * from "./ids.ts";
 export * from "./images.ts";
 export * from "./record.ts";
 export * from "./settings.ts";
@@ -12,6 +13,7 @@ export * from "./expression.ts";
 export * from "./house/apns.ts";
 export * from "./house/common.ts";
 export * from "./house/conversation.ts";
+export * from "./house/errors.ts";
 export * from "./house/people.ts";
 export * from "./house/sync.ts";
 export * from "./house/tools.ts";
