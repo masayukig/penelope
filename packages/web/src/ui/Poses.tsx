@@ -6,11 +6,11 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
-  HOUSE_EXPRESSIONS, WARDROBE_NAME_MAX, WARDROBE_PROMPT_MAX,
-  type HouseExpression, type OutfitRef, type Pose, type PosesResponse, type PoseSketch, type Sampled,
+  type Expression, EXPRESSIONS, WARDROBE_NAME_MAX,
+  WARDROBE_PROMPT_MAX, type OutfitRef, type Pose, type PosesResponse, type PoseSketch, type Sampled,
 } from "@penelope/contract";
 
-import { type Api, poseSampleUrl, Refused, Unauthorized } from "../model/api.ts";
+import { type Api, poseSampleUrl, Refused } from "../model/api.ts";
 import { BUILT_ICON, useAgent } from "./agent.tsx";
 import { type PoseError, TrialPreview, usePoseTrial } from "./pose-trial.tsx";
 import { faceWord } from "./words.ts";
@@ -25,7 +25,10 @@ const refusals: Record<string, string> = {
   editing_disabled: "この配置ではオーナーによる変更が無効です。",
 };
 
-export function Poses({ api, onUnauthorized }: { api: Api; onUnauthorized: () => void }) {
+const describeError: PoseError = (failure, fallback) =>
+  failure instanceof Refused ? (refusals[failure.code] ?? fallback) : fallback;
+
+export function Poses({ api }: { api: Api }) {
   const heading = useId();
   const [data, setData] = useState<PosesResponse>();
   const posesRevision = useRef(0);
@@ -33,13 +36,6 @@ export function Poses({ api, onUnauthorized }: { api: Api; onUnauthorized: () =>
   const [error, setError] = useState<string>();
   const [asked, setAsked] = useState<Sampled<Pose>>();
   const [removing, setRemoving] = useState(false);
-  const describeError = useCallback<PoseError>((failure, fallback) => {
-    if (failure instanceof Unauthorized) {
-      onUnauthorized();
-      return;
-    }
-    return failure instanceof Refused ? (refusals[failure.message] ?? fallback) : fallback;
-  }, [onUnauthorized]);
 
   const read = useCallback(async () => {
     setReading(true);
@@ -54,7 +50,7 @@ export function Poses({ api, onUnauthorized }: { api: Api; onUnauthorized: () =>
     } finally {
       setReading(false);
     }
-  }, [api, describeError]);
+  }, [api]);
   useEffect(() => { void read(); }, [read]);
 
   const remove = async (pose: Pose) => {
@@ -90,7 +86,7 @@ export function Poses({ api, onUnauthorized }: { api: Api; onUnauthorized: () =>
               <ul>{data.poses.map((pose) => <PoseRow key={pose.id} pose={pose} onRemove={() => setAsked(pose)} />)}</ul>
             )}
           </div>
-          <PoseForm id={heading} api={api} outfit={data.outfit} reading={reading} describeError={describeError} onRefresh={read}
+          <PoseForm id={heading} api={api} outfit={data.outfit} reading={reading} onRefresh={read}
             onOutfit={(outfit) => setData((now) => now && { ...now, outfit })}
             onAdd={(pose) => {
               posesRevision.current++;
@@ -112,7 +108,7 @@ export function Poses({ api, onUnauthorized }: { api: Api; onUnauthorized: () =>
   );
 }
 
-function MoodFace({ mood }: { mood: HouseExpression }) {
+function MoodFace({ mood }: { mood: Expression }) {
   const { icons } = useAgent();
   return <><img className="pose-face" src={icons?.[mood] ?? icons?.neutral ?? BUILT_ICON} alt="" width={24} height={24} />{faceWord(mood)}</>;
 }
@@ -144,12 +140,11 @@ function PoseRow({ pose, onRemove }: { pose: Sampled<Pose>; onRemove: () => void
 
 const emptySketch: PoseSketch = { prompt: "", full_only: false, shape: "portrait" };
 
-function PoseForm({ id, api, outfit, reading, describeError, onRefresh, onOutfit, onAdd }: {
+function PoseForm({ id, api, outfit, reading, onRefresh, onOutfit, onAdd }: {
   id: string;
   api: Api;
   outfit: OutfitRef | null;
   reading: boolean;
-  describeError: PoseError;
   onRefresh: () => Promise<void>;
   onOutfit: (outfit: OutfitRef) => void;
   onAdd: (pose: Sampled<Pose>) => void;
@@ -169,10 +164,10 @@ function PoseForm({ id, api, outfit, reading, describeError, onRefresh, onOutfit
     setMessage(undefined);
     invalidate();
   };
-  const toggleMood = (mood: HouseExpression) => {
+  const toggleMood = (mood: Expression) => {
     if (sketch.faceless) return;
     const { moods: selected, ...base } = sketch;
-    const moods: readonly HouseExpression[] = selected ?? [];
+    const moods: readonly Expression[] = selected ?? [];
     const [first, ...rest] = moods.includes(mood) ? moods.filter((item) => item !== mood) : [...moods, mood];
     changeSketch(first === undefined ? base : { ...base, moods: [first, ...rest] });
   };
@@ -189,12 +184,11 @@ function PoseForm({ id, api, outfit, reading, describeError, onRefresh, onOutfit
       clear();
       setMessage({ kind: "saved", text: `「${pose.name}」を足しました。` });
     } catch (failure) {
-      if (sample && failure instanceof Refused && failure.message === "stale-trial") {
+      if (sample && failure instanceof Refused && failure.code === "stale-trial") {
         expire(sample);
         void onRefresh();
       } else {
-        const text = describeError(failure, "ポーズを足せませんでした。入力を残したので、もう一度お試しください。");
-        if (text) setMessage({ kind: "error", text });
+        setMessage({ kind: "error", text: describeError(failure, "ポーズを足せませんでした。入力を残したので、もう一度お試しください。") });
       }
     } finally {
       setSaving(false);
@@ -211,7 +205,7 @@ function PoseForm({ id, api, outfit, reading, describeError, onRefresh, onOutfit
           <legend>合う気分</legend>
           <p className="settings-note" id={`${id}-mood-hint`}>選ばなければすべての気分で使います。試し描きは最初に選んだ気分の顔で描きます。</p>
           <div className="pose-badges">
-            {HOUSE_EXPRESSIONS.map((mood) => (
+            {EXPRESSIONS.map((mood) => (
               <label className="pose-mood" key={mood}>
                 <input type="checkbox" checked={sketch.moods?.includes(mood) ?? false} onChange={() => toggleMood(mood)} />
                 <MoodFace mood={mood} />

@@ -2,11 +2,11 @@ import { Avatar } from "@astryxdesign/core/Avatar";
 import { Icon } from "@astryxdesign/core/Icon";
 import type { MouseEvent, ReactNode } from "react";
 
-import type { AgentActivity, HouseActor, HouseAwayResident, HouseExpression, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
+import type { AgentActivity, Expression, HouseActor, HouseAwayResident, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
 
+import { hashOf } from "../model/route.ts";
 import { ExternalIcon, MoonIcon, WarningIcon } from "./icons.tsx";
 import { PersonNoteLine, PersonSleepLine } from "./PersonStatus.tsx";
-import { hashOf } from "./route.ts";
 import { UnreadBadge } from "./UnreadBadge.tsx";
 import { activityLabel, timeOf, withUnread, words } from "./words.ts";
 
@@ -23,7 +23,8 @@ export function residentsOf(house: HousePersonView): ReadonlyMap<string, Shown> 
 
 /** One who spoke may no longer be a resident: the record still gives the name. */
 export function speakerOf(residents: ReadonlyMap<string, Shown>, actor: HouseActor): Shown {
-  return residents.get(keyOf(actor)) ?? (actor.kind === "agent" ? { ...actor, kind: "agent" } : { ...actor, kind: "person", connected: false });
+  return residents.get(keyOf(actor)) ?? (actor.kind === "agent" ? { ...actor, kind: "agent" }
+    : { ...actor, kind: "person", connected: false, person_status: { sleep: null, note: null } });
 }
 
 export const keyOf = ({ kind, id }: Pick<HouseActor, "kind" | "id">) => `${kind}:${id}`;
@@ -32,14 +33,14 @@ function statusOf(resident: AvatarResident) {
   return resident.kind === "agent" ? resident.status : undefined;
 }
 
-/** Falling asleep and asleep are one to the screen: what is said reaches neither (ADR-0075, 5). */
+/** Falling asleep and asleep are one to the screen: what is said reaches neither (ADR-0115, 4). */
 export function isAsleep(resident: AvatarResident): boolean {
   const status = statusOf(resident);
   return status != null && status.sleep.state !== "awake";
 }
 
 function isResidentAsleep(resident: AvatarResident): boolean {
-  return resident.kind === "person" ? resident.person_status?.sleep?.state === "asleep" : isAsleep(resident);
+  return resident.kind === "person" ? resident.person_status.sleep?.state === "asleep" : isAsleep(resident);
 }
 
 export function residentNameWithSleep(resident: Shown): string {
@@ -69,11 +70,11 @@ export type AvatarSize = 24 | 32 | 36 | 40 | 96;
  * sleeper has a moon over the same picture and one the house does not hear
  * from is faded. `named` is for where no name stands beside the picture.
  */
-export function avatarOf(resident: AvatarResident, expression: HouseExpression = "neutral"): string | undefined {
+export function avatarOf(resident: AvatarResident, expression: Expression = "neutral"): string | undefined {
   return (resident.kind === "agent" ? resident.avatar_urls?.[expression] ?? resident.avatar_urls?.neutral : undefined) ?? resident.avatar_url;
 }
 
-type AvatarProps = { resident: AvatarResident; size: AvatarSize; expression?: HouseExpression | undefined; plain?: boolean; named?: boolean };
+type AvatarProps = { resident: AvatarResident; size: AvatarSize; expression?: Expression | undefined; plain?: boolean; named?: boolean };
 
 export function ResidentAvatar({ resident, size, expression, plain = false, named = false }: AvatarProps) {
   const asleep = !plain && isResidentAsleep(resident);
@@ -224,7 +225,7 @@ export function ResidentCard({ resident, self, onProfile, ...direct }: { residen
 }
 
 function PersonStatusLines({ resident, showMoon = true }: { resident: Shown; showMoon?: boolean }) {
-  if (resident.kind !== "person" || !resident.person_status) return null;
+  if (resident.kind !== "person") return null;
   return <>
     <PersonNoteLine note={resident.person_status.note} />
     <PersonSleepLine sleep={resident.person_status.sleep} showMoon={showMoon} />

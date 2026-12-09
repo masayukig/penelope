@@ -1,0 +1,107 @@
+// The agents' sync with the house and what it delivers to them, which the
+// house's plugin in receivers sends and reads (docs/house/agents.md, docs/receivers.md).
+
+import type { Delivery } from "../events.ts";
+import type { PhotoStatus } from "../status.ts";
+import type { OutfitChange } from "../wardrobe.ts";
+import type {
+  HouseActor, HouseAgentStatus, HouseDirect, HouseDirectEvent, HouseEvent, HouseEventBase, HouseOutingConversation, HouseOutingSpeechEvent,
+  HousePersonSleep, HousePersonStatus, HousePlace, HouseRoom, HouseView,
+} from "./common.ts";
+import type { HouseWakeAccepted, HouseWakeRequest } from "./people.ts";
+
+export type HouseConversationDelivery = {
+  kind: "conversation";
+  event: HouseEvent | HouseDirectEvent;
+  stream: string;
+  delivery: Delivery;
+  owner: boolean;
+  answer_via?: { tool: "reply" };
+  joined_owner?: true;
+};
+
+export type HouseOutingDelivery = Pick<HouseConversationDelivery, "kind" | "stream" | "owner" | "answer_via"> & {
+  event: HouseOutingSpeechEvent;
+  delivery: "now";
+  joined_owner?: never;
+};
+
+export type HouseReactionTarget = Omit<HouseEventBase, "actor"> & {
+  actor: HouseActor & { kind: "agent" };
+  excerpt: string;
+};
+export type HouseReactionDeliveryEvent = HouseEventBase & {
+  kind: "reaction";
+  reaction: string;
+  added: true;
+  target: HouseReactionTarget;
+} & (
+  | { room: Pick<HouseRoom, "id" | "name">; dm?: never; outing?: never }
+  | { room?: never; dm: HouseDirect; outing?: never }
+  | { room?: never; dm?: never; outing: HouseOutingConversation }
+);
+export type HouseReactionDelivery = {
+  kind: "reaction";
+  event: HouseReactionDeliveryEvent;
+  stream: string;
+  delivery: "carry";
+  owner: boolean;
+};
+
+export type HousePersonStatusDeliveryEvent = Omit<HouseEventBase, "actor"> & {
+  kind: "person_status";
+  actor: HouseActor & { kind: "person" };
+} & (
+  | { changed: "sleep"; status: HousePersonStatus & { sleep: HousePersonSleep } }
+  | { changed: "note"; status: HousePersonStatus }
+);
+export type HousePersonStatusDelivery = {
+  kind: "person_status";
+  event: HousePersonStatusDeliveryEvent;
+  stream: string;
+  delivery: "carry";
+  owner: boolean;
+};
+
+export type HouseLocationDelivery = {
+  kind: "location";
+  event: Omit<HouseEventBase, "actor"> & {
+    kind: "location";
+    actor: HouseActor & { kind: "person" };
+    location: HousePlace;
+  };
+  stream: string;
+  delivery: Delivery;
+  owner: true;
+};
+
+export type HouseWakeDelivery = HouseWakeRequest & HouseWakeAccepted & { kind: "wake"; id: string };
+
+/**
+ * One row of what the house keeps for an agent, named by its kind. A row's ID (a wake's `id`, otherwise its event's
+ * `id`) goes back in a later sync's `ack`. The house may add kinds and optional fields without a new protocol: the
+ * plugin passes on neither a row of a kind nor a field it does not know (ADR-0114).
+ */
+export type HouseDelivery =
+  | HouseWakeDelivery | HouseConversationDelivery | HouseOutingDelivery | HouseLocationDelivery | HouseReactionDelivery | HousePersonStatusDelivery;
+
+/** The most rows one sync returns, across every kind. */
+export const HOUSE_DELIVERIES_MAX = 50;
+
+type WithoutPhotoStatus = { outfit?: never; avatar_revision?: never; wardrobe_view?: never };
+export type HouseSyncStatus = HouseAgentStatus & (PhotoStatus | WithoutPhotoStatus);
+export type HouseOutfitChange = OutfitChange & { context?: string };
+export type HouseSync = { protocol: 4; status: HouseSyncStatus; ack?: string[]; outfit_changes?: HouseOutfitChange[] };
+export type HouseConversationSyncResult = {
+  protocol: 4;
+  house: HouseView;
+  deliveries: HouseDelivery[];
+  outfit_context?: string;
+  missing_samples?: string[];
+  catalog_needed?: string;
+};
+
+/** `PUT /v1/agent/wardrobe/samples/<sha256>`: a WebP in base64. */
+export type HouseSampleUpload = { data: string };
+
+export const HOUSE_WARDROBE_CATALOG_MAX_BYTES = 36 * 1024;

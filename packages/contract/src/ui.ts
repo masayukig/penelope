@@ -1,7 +1,7 @@
 // The backend's API for the personal page (docs/ui-api.md).
 
 import type { Source } from "./events.ts";
-import type { HouseExpression } from "./house.ts";
+import type { Expression } from "./expression.ts";
 import type { Activity, AgentId, JobEndKind, MemoryMove, NightLayerOverTarget, NightReviewPhase, NightStageResult, NightTurnStage, ScheduleWhen, TurnResult } from "./sandbox.ts";
 import type { OutfitRef, Pose, PoseDraft, Sampled } from "./wardrobe.ts";
 
@@ -240,7 +240,8 @@ export type MemoryNightStage = NightTurnStage | NightReviewPhase;
 export type MemoryWriter =
   | { kind: "daytime"; agent: string; turn_id?: string; trigger?: RecordTrigger }
   | { kind: "night"; stage: MemoryNightStage; turn_id?: string; night_id?: string; night_seq?: number }
-  | { kind: "system"; operation: "reference_repair" | "avatar_seed"; night_id?: string; turn_id?: string; night_seq?: number }
+  | { kind: "agent"; agent: "main" }
+  | { kind: "system"; operation: "reference_repair" | "avatar_seed" | "wardrobe_migration"; night_id?: string; turn_id?: string; night_seq?: number }
   | { kind: "owner" | "unknown" };
 
 export type MemoryCounts = { files: number; added: number; removed: number };
@@ -342,6 +343,6 @@ export type PoseCreateRequest = PoseDraft & { id?: string; trial?: string };
  */
 export type PoseTrial = { id: string; outfit: OutfitRef } & (
   | { state: "queued" | "drawing" }
-  | { state: "done"; seconds: number; face: HouseExpression | null; full_only: boolean }
+  | { state: "done"; seconds: number; face: Expression | null; full_only: boolean }
   | { state: "failed" | "unavailable" | "stale" }
 );

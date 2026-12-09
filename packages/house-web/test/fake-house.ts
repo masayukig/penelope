@@ -1,20 +1,15 @@
-// A stand-in for the house's API for people (docs/house.md), answered through
+// A stand-in for the house's API for people (docs/house/people.md), answered through
 // the fetch and the stream the app is given. The test moves the residents,
 // writes to the stream as the house would, and drops the line when it wants.
-import type { HouseAppDevice, HouseConversationViewRequest, HouseEvent, HouseMessage, HousePersonDirectEvent, HousePersonEvent, HousePersonOccupant, HousePersonOutingEvent, HousePersonView, HouseReadRequest, HouseSpeech, HouseSpeechResult, HouseStreamEventsWithOutfit } from "@penelope/contract";
+import type { HouseAppDevice, HouseConversationViewRequest, HouseEvent, HouseMessage, HousePersonDirectEvent, HousePersonEvent, HousePersonOccupant, HousePersonOutingEvent, HousePersonView, HouseReadRequest, HouseSpeech, HouseSpeechResult, HouseStreamEvents } from "@penelope/contract";
 
 import type { Source } from "../src/model/session.ts";
 
 type Listener = (message: { data: string }) => void;
 
 class FakeSource implements Source {
-  readonly url: URL;
   readyState = 0;
   private readonly listeners = new Map<string, Listener[]>();
-
-  constructor(url: string) {
-    this.url = new URL(url, "http://house.example.com");
-  }
 
   addEventListener(type: string, listener: unknown): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener as Listener]);
@@ -43,17 +38,18 @@ export const asleep = (actor: typeof IVY | typeof FERN, wakeAt: string): HousePe
   connected: true,
   status: { mood: null, sleepiness: 80, sleep: { state: "asleep", wake_at: wakeAt } },
 });
-const me = { ...LEE, connected: true };
+const lee = { ...LEE, person_status: { sleep: null, note: null } };
+const me = { ...lee, connected: true };
 
 let counter = 0;
 export function speech(room: { id: string; name: string }, actor: HouseEvent["actor"], text: string, to: string[] = []): Extract<HousePersonEvent, { kind: "speech" }> {
   counter += 1;
-  return { id: `e-${counter}`, seq: counter, occurred_at: new Date(Date.UTC(2026, 10, 27, 12, 0, counter)).toISOString(), room, actor, kind: "speech", text, to };
+  return { id: `e-${counter}`, seq: counter, occurred_at: new Date(Date.UTC(2026, 10, 27, 12, 0, counter)).toISOString(), room, actor, kind: "speech", text, to, reactions: [], reaction_version: 0 };
 }
 
 export function directSpeech(agent: typeof IVY | typeof FERN, text: string, actor: HouseEvent["actor"] = agent): HousePersonDirectEvent {
   counter += 1;
-  return { id: `e-${counter}`, seq: counter, occurred_at: new Date(Date.UTC(2026, 10, 27, 12, 0, counter)).toISOString(), dm: { agent_id: agent.id, owner_id: LEE.id }, actor, kind: "speech", text };
+  return { id: `e-${counter}`, seq: counter, occurred_at: new Date(Date.UTC(2026, 10, 27, 12, 0, counter)).toISOString(), dm: { agent_id: agent.id, owner_id: LEE.id }, actor, kind: "speech", text, reactions: [], reaction_version: 0 };
 }
 
 export const LIVING = { id: "living", name: "Living" };
@@ -65,7 +61,7 @@ export class FakeHouse {
   /** The floor: Lee and Ivy in the living room, Fern in the bath, which holds one. */
   house: HousePersonView = {
     name: "Example house",
-    you: LEE,
+    you: lee,
     rooms: [
       { ...LIVING, description: "A place to talk", capacity: null, occupants: [awake(IVY), me], last_speech: null },
       { ...BATH, description: "One at a time", capacity: 1, occupants: [awake(FERN)], last_speech: null },
@@ -110,8 +106,8 @@ export class FakeHouse {
   private readonly stalled = new Map<Kind, Promise<void>>();
   private connections = 0;
 
-  readonly open = (url: string): Source => {
-    const source = new FakeSource(url);
+  readonly open = (): Source => {
+    const source = new FakeSource();
     this.sources.push(source);
     if (this.streamStatus !== 200) {
       // The browser gives up on an answer that is not 200.
@@ -157,9 +153,8 @@ export class FakeHouse {
   }
 
   /** The stream brings an event that is in the record already. */
-  tell(event: HouseStreamEventsWithOutfit["room"]): void {
-    const source = this.source;
-    if (event.kind !== "outfit" || source.url.searchParams.get("events") === "outfit") source.emit("room", event);
+  tell(event: HouseStreamEvents["room"]): void {
+    this.source.emit("room", event);
   }
 
   direct(event: HousePersonDirectEvent, { heard = true } = {}): void {
@@ -173,7 +168,7 @@ export class FakeHouse {
     if (heard) this.source.emit("outing", event);
   }
 
-  reaction(event: HouseStreamEventsWithOutfit["reaction"]): void {
+  reaction(event: HouseStreamEvents["reaction"]): void {
     this.source.emit("reaction", event);
   }
 

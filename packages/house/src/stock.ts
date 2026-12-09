@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { HOUSE_STOCK_ORDERS_MAX, type Framed, type Framing, type HouseCameraStand, type HouseDrawing, type HouseExpression,
+import { type Expression, HOUSE_ERRORS, HOUSE_STOCK_ORDERS_MAX, type Framed, type Framing, type HouseCameraStand, type HouseDrawing,
   type HouseOutfit, type HouseOwnerStock, type HouseStandingImage, type HouseStandingPicture, type HouseStockLabel, type HouseStockOrder,
   type HouseStock, type HouseStockOrderDraft, type HouseStockPicture, type HouseStockProgress, type HouseStockSlot,
-  type HouseStockTarget, type HouseWardrobeView, type PoseMoods, type StandingSource,
+  type HouseStockTarget, type PoseMoods, type StandingSource, type WardrobeView,
 } from "@penelope/contract";
 
 import type { HouseConfig } from "./config.ts";
@@ -80,10 +80,10 @@ export const ORDER_SCHEMA = `
 `;
 
 type OrderRow = { id: string; outfit_id: string; count: number; remaining: number; created_ms: number } & (
-  | { face: HouseExpression; pose_id: null }
-  | { face: HouseExpression | null; pose_id: string }
+  | { face: Expression; pose_id: null }
+  | { face: Expression | null; pose_id: string }
 );
-type StockUploadContext = { view: HouseWardrobeView | undefined; outfit: string | null; fresh: boolean; face: HouseExpression };
+type StockUploadContext = { view: WardrobeView | undefined; outfit: string | null; fresh: boolean; face: Expression };
 type StandingFrame = HouseStandingImage & { framing: Framing };
 
 const ID_TTL_MS = 86_400_000;
@@ -92,7 +92,7 @@ const PROGRESS_TTL_MS = 60_000;
 const IMAGE_FILE = /^[0-9a-f-]{36}\.webp(?:\.tmp)?$/;
 
 type PictureRow = {
-  id: string; subject: string; outfit_id: string; face: HouseExpression | null; pose_id: string; pose_name: string;
+  id: string; subject: string; outfit_id: string; face: Expression | null; pose_id: string; pose_name: string;
   slot: HouseStockSlot; full_only: 0 | 1; source: string; upload_hash: string; size: number; created_ms: number; used_ms: number | null;
 };
 type State = { rev: number; retries: number; stock_full: number | null };
@@ -111,11 +111,11 @@ function issuedAt(id: string): number {
   return Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
 }
 
-function fitsMood(pose: PoseMoods, face: HouseExpression | null): boolean {
+function fitsMood(pose: PoseMoods, face: Expression | null): boolean {
   return pose.faceless ? face === null : face !== null && (!pose.moods || pose.moods.includes(face));
 }
 
-function matchesSource(view: HouseWardrobeView, picture: HouseStockLabel & { full_only: boolean }): boolean {
+function matchesSource(view: WardrobeView, picture: HouseStockLabel & { full_only: boolean }): boolean {
   const { source, slot, outfit_id, face } = picture;
   const pose = view.source.poses[picture.pose.id];
   return pose !== undefined && source.figure === view.source.figure && source.outfit === view.source.outfits[outfit_id] &&
@@ -128,7 +128,7 @@ function orderOf({ created_ms, pose_id, face, ...row }: OrderRow): HouseStockOrd
   return pose_id === null ? { ...base, face } : { ...base, face, pose_id };
 }
 
-function validOrder(draft: HouseStockOrderDraft, { outfits, poses }: HouseWardrobeView["source"]): boolean {
+function validOrder(draft: HouseStockOrderDraft, { outfits, poses }: WardrobeView["source"]): boolean {
   if (!Object.hasOwn(outfits, draft.outfit_id)) return false;
   if (draft.pose_id !== undefined) return Object.hasOwn(poses, draft.pose_id) && fitsMood(poses[draft.pose_id]!, draft.face);
   return Object.values(poses).some((pose) => !pose.named && !pose.faceless && fitsMood(pose, draft.face));
@@ -161,7 +161,7 @@ function exactReplacement(old: PictureRow, next: StockUpload): boolean {
     Boolean(old.full_only) === next.full_only && (next.slot === "pool" || old.pose_id === next.pose.id);
 }
 
-function poolReplacement(old: PictureRow, next: StockUpload, mood: HouseExpression): boolean {
+function poolReplacement(old: PictureRow, next: StockUpload, mood: Expression): boolean {
   return old.used_ms !== null && old.slot === "pool" && next.slot === "pool" && old.outfit_id === next.outfit_id &&
     (old.face === next.face || (old.face === null && next.face === mood) || (next.face === null && old.face === mood));
 }
@@ -192,7 +192,7 @@ export class Stock {
       stock_full: stock_full !== null, orders: this.orders(subject) };
   }
 
-  ownerView(subject: string, status: HouseOwnerStock["status"], source: HouseWardrobeView["source"] | undefined,
+  ownerView(subject: string, status: HouseOwnerStock["status"], source: WardrobeView["source"] | undefined,
     now: number): Omit<HouseOwnerStock, "catalog"> {
     const stock_full = this.state(subject).stock_full !== null;
     const orders: HouseOwnerStock["orders"] = this.orders(subject).map((order) =>
@@ -218,13 +218,13 @@ export class Stock {
       size: pictures.reduce((sum, picture) => sum + picture.size, 0), max_size: this.maxSize };
   }
 
-  createOrder(subject: string, draft: HouseStockOrderDraft, source: HouseWardrobeView["source"] | undefined, now: number): HouseStockOrder {
-    if (!source) throw new StockError(409, "stale-source");
-    if (!this.report(subject, now)) throw new StockError(409, "drawer-unsupported");
+  createOrder(subject: string, draft: HouseStockOrderDraft, source: WardrobeView["source"] | undefined, now: number): HouseStockOrder {
+    if (!source) throw new StockError(409, HOUSE_ERRORS.staleSource);
+    if (!this.report(subject, now)) throw new StockError(409, HOUSE_ERRORS.drawerUnsupported);
     if (!validOrder(draft, source)) throw new InvalidInput("order disagrees with wardrobe source");
     return this.transaction(() => {
       const total = this.db.prepare("SELECT COUNT(*) AS total FROM stock_orders WHERE subject = ?").get(subject)?.total as number;
-      if (total >= HOUSE_STOCK_ORDERS_MAX) throw new StockError(409, "order-limit");
+      if (total >= HOUSE_STOCK_ORDERS_MAX) throw new StockError(409, HOUSE_ERRORS.orderLimit);
       const id = randomUUID();
       this.db.prepare(`INSERT INTO stock_orders (id, subject, outfit_id, face, pose_id, count, remaining, created_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, subject, draft.outfit_id, draft.face, draft.pose_id ?? null, draft.count, draft.count, now);
@@ -333,7 +333,7 @@ export class Stock {
         WHERE subject = ? AND id = ?`).get(subject, upload.order_id) as OrderRow | undefined;
       if (!order || !matchesOrder(order, label)) throw new StockError(409, "stale-order");
     }
-    if (!current.view || !matchesSource(current.view, label)) throw new StockError(409, "stale-source");
+    if (!current.view || !matchesSource(current.view, label)) throw new StockError(409, HOUSE_ERRORS.staleSource);
 
     const pictures = this.pictures(subject);
     const retiredById = new Map(pictures.filter((row) => poolReplacement(row, upload, current.face)).map((row) => [row.id, row]));
@@ -375,7 +375,7 @@ export class Stock {
     return removed;
   }
 
-  sync(subject: string, view: HouseWardrobeView | null | undefined, outfit: string | null | undefined, changed: boolean, now: number): string[] {
+  sync(subject: string, view: WardrobeView | null | undefined, outfit: string | null | undefined, changed: boolean, now: number): string[] {
     const obsolete = view || outfit !== undefined ? this.pictures(subject).filter((row) =>
       (outfit !== undefined && row.used_ms !== null && row.outfit_id !== outfit) || (view && !matchesSource(view, pictureOf(row)))) : [];
     const removed = this.retire(obsolete, now);
@@ -425,7 +425,7 @@ export class Stock {
     for (const changed of this.waiters.get(subject) ?? []) changed();
   }
 
-  stand(subject: string, outfit: HouseOutfit, face: HouseExpression, view: HouseWardrobeView | undefined,
+  stand(subject: string, outfit: HouseOutfit, face: Expression, view: WardrobeView | undefined,
     hasSample: (hash: string) => boolean, now: number): HouseCameraStand {
     const eligible = view ? this.pictures(subject).filter((row) => row.outfit_id === outfit.id &&
       (row.face === face || row.face === null) && matchesSource(view, pictureOf(row))) : [];

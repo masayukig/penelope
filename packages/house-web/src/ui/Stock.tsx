@@ -2,7 +2,7 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { HOUSE_EXPRESSIONS, HOUSE_STOCK_ORDER_COUNT_MAX, HOUSE_STOCK_ORDERS_MAX, type HouseExpression, type HouseOwnerStock, type HouseStockOrderDraft } from "@penelope/contract";
+import { type Expression, EXPRESSIONS, HOUSE_ERRORS, HOUSE_STOCK_ORDER_COUNT_MAX, HOUSE_STOCK_ORDERS_MAX, type HouseOwnerStock, type HouseStockOrderDraft } from "@penelope/contract";
 
 import { type Api, Refused, type StockChange, Unauthorized } from "../model/api.ts";
 import { currentPlan, faceName, orderDraft, poolFaces, sampleUrl, type StockPose, type StockRow, stockOutfits, stockRows, validOrder } from "../model/stock.ts";
@@ -14,9 +14,9 @@ const mib = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 1 });
 const measure = (bytes: number) => mib.format(bytes / 2 ** 20);
 const countMax = HOUSE_STOCK_ORDER_COUNT_MAX;
 const orderingReason = {
-  "stale-source": "住人の最新のたんすを確認できないため、注文できません。",
-  "drawer-unsupported": "注文に対応した描き手を確認できません。",
-  "order-limit": `残っている注文が ${HOUSE_STOCK_ORDERS_MAX} 件に達しました。`,
+  [HOUSE_ERRORS.staleSource]: "住人の最新のたんすを確認できないため、注文できません。",
+  [HOUSE_ERRORS.drawerUnsupported]: "注文に対応した描き手を確認できません。",
+  [HOUSE_ERRORS.orderLimit]: `残っている注文が ${HOUSE_STOCK_ORDERS_MAX} 件に達しました。`,
 };
 
 type Props = {
@@ -166,7 +166,7 @@ function StockView({ stock, agent, busy, feedback, change, clearFeedback, cancel
   const [selected, setSelected] = useState<string>();
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<"pool" | "poses" | "pictures">("pool");
-  const [poseFace, setPoseFace] = useState<HouseExpression>();
+  const [poseFace, setPoseFace] = useState<Expression>();
   const [draft, setDraft] = useState<HouseStockOrderDraft>();
   const orderOutfit = useRef<HTMLSelectElement>(null);
   const focusOrder = useRef(false);
@@ -186,14 +186,14 @@ function StockView({ stock, agent, busy, feedback, change, clearFeedback, cancel
   const pool = catalog ? poolFaces(catalog.poses) : [];
   const disabledReason = !catalog ? "たんすの一覧が届くまで注文できません。"
     : stock.ordering !== "ready" ? orderingReason[stock.ordering]
-    : stock.orders.length >= HOUSE_STOCK_ORDERS_MAX ? orderingReason["order-limit"]
+    : stock.orders.length >= HOUSE_STOCK_ORDERS_MAX ? orderingReason[HOUSE_ERRORS.orderLimit]
     : catalog.poses.length === 0 ? "注文できるポーズがありません。" : undefined;
   const orderable = !disabledReason;
   const chooseOutfit = (id: string) => {
     setSelected(id);
     setDraft((value) => value && { ...value, outfit_id: id });
   };
-  const startOrder = (face: HouseExpression | null, pose: StockPose | undefined, count = 1) => {
+  const startOrder = (face: Expression | null, pose: StockPose | undefined, count = 1) => {
     if (!outfit || !catalog) return;
     clearFeedback();
     setSelected(outfit.id);
@@ -263,8 +263,8 @@ function StockView({ stock, agent, busy, feedback, change, clearFeedback, cancel
             </>}
             {tab === "poses" && catalog && <>
               <label className="stock-face">ポーズを数える表情
-                <select value={visibleFace} onChange={(event) => setPoseFace(event.target.value as HouseExpression)}>
-                  {HOUSE_EXPRESSIONS.map((face) => <option key={face} value={face}>{faceName(face)}</option>)}
+                <select value={visibleFace} onChange={(event) => setPoseFace(event.target.value as Expression)}>
+                  {EXPRESSIONS.map((face) => <option key={face} value={face}>{faceName(face)}</option>)}
                 </select>
               </label>
               <ul className="stock-rows stock-poses">
@@ -317,9 +317,9 @@ function Slot({ row, disabled, ask, agent }: { row: StockRow; disabled: boolean;
   );
 }
 
-function OrderFields({ draft, poses, pool, setDraft }: { draft: HouseStockOrderDraft; poses: StockPose[]; pool: HouseExpression[]; setDraft: (draft: HouseStockOrderDraft) => void }) {
+function OrderFields({ draft, poses, pool, setDraft }: { draft: HouseStockOrderDraft; poses: StockPose[]; pool: Expression[]; setDraft: (draft: HouseStockOrderDraft) => void }) {
   const pose = poses.find(({ id }) => id === draft.pose_id);
-  const allowed: readonly (HouseExpression | null)[] = pose?.faceless ? [null] : pose ? pose.moods ?? HOUSE_EXPRESSIONS : pool;
+  const allowed: readonly (Expression | null)[] = pose?.faceless ? [null] : pose ? pose.moods ?? EXPRESSIONS : pool;
   return <>
     <label>ポーズ<select value={draft.pose_id ?? ""} onChange={(event) => {
       const next = poses.find(({ id }) => id === event.target.value);
@@ -330,7 +330,7 @@ function OrderFields({ draft, poses, pool, setDraft }: { draft: HouseStockOrderD
       {draft.pose_id && !pose && <option value={draft.pose_id} disabled>選んだポーズはありません</option>}
       {poses.map(({ id, name, named }) => <option key={id} value={id}>{name}{named ? "（指名）" : ""}</option>)}
     </select></label>
-    <label>表情<select value={draft.face ?? ""} disabled={pose?.faceless} onChange={(event) => setDraft(orderDraft(draft.outfit_id, event.target.value as HouseExpression, pose, draft.count))}>
+    <label>表情<select value={draft.face ?? ""} disabled={pose?.faceless} onChange={(event) => setDraft(orderDraft(draft.outfit_id, event.target.value as Expression, pose, draft.count))}>
       {!allowed.includes(draft.face) && <option value={draft.face ?? ""} disabled>表情を選び直す</option>}
       {allowed.map((face) => <option key={face ?? "none"} value={face ?? ""}>{faceName(face)}</option>)}
     </select></label>
