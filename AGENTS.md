@@ -19,15 +19,19 @@ seams between a deployment and the house, and where to add things.
 
 ## Prompts (system prompt, tool descriptions, turn inputs)
 
-- State facts and the environment; leave the how to the agent. Do not pile up instructions and prohibitions.
-- The system prompt carries only: who she is (name, role, owner), where she is (the sandbox, egress through the
-  Sentinel, the internal CA), how events arrive and how to answer, the shape of `/memory`, and how her own state
-  (sleep, sleepiness, and mood) works.
-- Writing rules, procedures and per-event handling do not go in the prompt. What is needed goes in the owner's
-  `always.md` or a skill.
+- In the shared base, state facts and the environment. Leave the how to the agent.
+- The main system prompt explains who she is, where she runs (the sandbox, egress through the Sentinel, the internal
+  CA), how events start turns and how turns end, how replies differ from turn text, how background work and schedules
+  deliver events, and how sleep, sleepiness, and mood work. Explain what `/memory` carries into a new session and
+  that the conversation history does not carry over.
+- Keep writing rules, procedures, and per-event handling in the owner's `always.md` or a skill. For the daytime main
+  system prompt, only models marked in `models.json` get a shared guidance layer. It can give examples, point out
+  common mistakes, and explain how to write and update memory. See
+  [ADR-0117](docs/adr/0117-explain-turns-and-guide-marked-models-in-the-daytime-prompt.md).
 - A line that must hold is enforced by the system (the Sentinel, the read-only `.git` of `/memory`), not by a sentence.
 - Prompts are written in English. The language she speaks with the owner is left to `personality.md`.
-- Personality, always-memory and the handoff are appended as they are (Japanese memory stays Japanese).
+- At session start, only `personality.md`, `always.md`, `handoff.md`, and `PURPOSE.md` are appended from `/memory`.
+  Files that exist and fit the per-file limit are appended as written. Japanese memory stays Japanese.
 
 ## Public repository
 
