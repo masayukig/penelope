@@ -1349,15 +1349,17 @@ test("the owner's night selection in the Web UI comes before PENELOPE_NIGHT_MODE
   assert.deepEqual(report.night_default, { model: `${PROVIDER}/${OTHER_MODEL}`, thinking: "low" });
 });
 
-test("a PENELOPE_NIGHT_MODEL that Pi cannot use is logged, and the workers go on with the daytime model", async () => {
+test("a PENELOPE_NIGHT_MODEL that Pi cannot use is logged, and the workers go on with the daytime model setting", async () => {
   const { fake, start, calls, config, logs } = await world();
   config.nightModel = { provider: PROVIDER, id: "missing" };
+  // PENELOPE_NIGHT_THINKING goes with the night model: the daytime thinking level stays too.
+  config.nightThinkingLevel = "high";
   fake.modelSelection = { model: `${PROVIDER}/${OTHER_MODEL}`, thinking: "low" };
   await start(nightWrites(config));
   fake.push(nightly(1));
   await until(() => acked(fake).includes(1));
-  assert.deepEqual(new Set(calls.filter(nightWorker(config)).map((call) => call.modelId)), new Set([OTHER_MODEL]));
-  assert.ok(logs.includes(`night model ${PROVIDER}/missing is not available; using the daytime model`));
+  assert.deepEqual(new Set(calls.filter(nightWorker(config)).map((call) => [call.modelId, call.reasoning].join(" "))), new Set([`${OTHER_MODEL} low`]));
+  assert.ok(logs.includes(`night model ${PROVIDER}/missing is not available; using the daytime model setting`));
   const stages = stagesOf(fake);
   assert.deepEqual([stages?.verifier.result, stages?.curator.result], ["done", "done"]);
 });

@@ -103,7 +103,8 @@ export class TurnModels {
   /**
    * The owner's night selection, or the daytime setting if it is no longer
    * offered. Without one, the daytime setting with each of PENELOPE_NIGHT_MODEL
-   * and PENELOPE_NIGHT_THINKING in place of its part.
+   * and PENELOPE_NIGHT_THINKING in place of its part, or the daytime setting
+   * as it is if PENELOPE_NIGHT_MODEL is not offered.
    */
   private async prepareNight(session: AgentSession, selection: ModelSelection | null): Promise<void> {
     const available = this.runtime.getAvailableSnapshot();
@@ -125,7 +126,12 @@ export class TurnModels {
     if (nightRef) {
       const nightModel = available.find((entry) => modelRef(entry) === nightRef);
       if (nightModel) model = nightModel;
-      else this.log(`night model ${nightRef} is not available; using the daytime model`);
+      else {
+        this.log(`night model ${nightRef} is not available; using the daytime model setting`);
+        if (daytime.model) await this.switchTo(session, daytime.model, daytime.thinking);
+        else session.setThinkingLevel(daytime.thinking);
+        return;
+      }
     }
     const thinking = nightThinking ?? daytime.thinking;
     if (model) await this.switchTo(session, model, thinking);
