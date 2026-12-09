@@ -269,6 +269,28 @@ test("the owner's new model and thinking level apply on the next turn without lo
   assert.deepEqual(calls[1]?.userTexts.flatMap((input) => events(input).map((line) => line.text)), ["first", "second"]);
 });
 
+const guidanceHeading = /# Daytime guidance\b/g;
+
+test("daytime guidance follows each model switch without changing across consecutive turns", async () => {
+  const { fake, start, calls, config } = await world({ turnFold: false });
+  await mkdir(config.agentDir, { recursive: true });
+  await writeFile(join(config.agentDir, "models.json"), JSON.stringify({
+    providers: { [PROVIDER]: { models: [{ id: OTHER_MODEL, promptGuidance: true }] } },
+  }));
+  await start(() => ({ text: "Received" }));
+
+  for (const [index, model] of [MODEL, OTHER_MODEL, OTHER_MODEL, MODEL].entries()) {
+    fake.modelSelection = { model: `${PROVIDER}/${model}`, thinking: "low" };
+    fake.push(ui(index + 1, `turn ${index + 1}`));
+    await until(() => acked(fake).includes(index + 1));
+  }
+
+  assert.deepEqual(calls.map((call) => [call.modelId, [...call.systemPrompt.matchAll(guidanceHeading)].length]), [
+    [MODEL, 0], [OTHER_MODEL, 1], [OTHER_MODEL, 1], [MODEL, 0],
+  ]);
+  assert.equal(calls[1]!.systemPrompt, calls[2]!.systemPrompt);
+});
+
 test("the system prompt is hers, with her memory after it", async () => {
   const { fake, start, calls, config } = await world();
   await writeFile(join(config.memoryDir, "always.md"), "毎朝 CI を見る。");
@@ -638,6 +660,33 @@ const isCurator = (config: Config, call: Call) =>
 const isVerifier = (config: Config, call: Call) =>
   call.systemPrompt.includes(`You are the verifier of the memory of ${config.identity.name},`);
 const isReflection = (call: Call) => call.userTexts.at(-1)!.startsWith("This session ends now.");
+
+test("daytime guidance stays through the request before folding and is absent from reflection", async () => {
+  const { fake, start, calls, config } = await world({ turnFold: true });
+  await mkdir(config.agentDir, { recursive: true });
+  await writeFile(join(config.agentDir, "models.json"), JSON.stringify({
+    providers: { [PROVIDER]: { models: [{ id: MODEL, promptGuidance: true }] } },
+  }));
+  await start((call) => {
+    if (call.lastText.includes("<events>")) return { calls: [{ tool: "job_list", args: {} }] };
+    if (call.lastRole === "toolResult") return {};
+    return { text: "Received" };
+  });
+
+  fake.push(ui(1, "hello"));
+  await until(() => acked(fake).includes(1));
+  fake.push(nightly(2));
+  await until(() => acked(fake).includes(2));
+
+  const daytime = calls[0]!;
+  assert.equal([...daytime.systemPrompt.matchAll(guidanceHeading)].length, 1);
+  const beforeFolding = calls.find((call) => call.lastText.includes(foldAskInput()));
+  assert.ok(beforeFolding, "the tool-only turn asks for text before folding");
+  assert.equal(beforeFolding.systemPrompt, daytime.systemPrompt);
+  const reflection = calls.find(isReflection);
+  assert.equal(reflection?.modelId, MODEL);
+  assert.doesNotMatch(reflection!.systemPrompt, /# Daytime guidance\b/);
+});
 
 /** The curator writes INDEX.md, the reflection writes handoff.md, and any other turn answers. */
 const nightWrites =
