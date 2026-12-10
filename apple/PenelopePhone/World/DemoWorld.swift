@@ -199,10 +199,14 @@
         func cameraEvents(after event: AppEvent) -> [AppEvent] { camera?.events(after: event) ?? [] }
 
         var cameraSession: AVCaptureSession? { nil }
-        func startCamera(facing: CameraFacing) async -> CameraHardwareStatus { camera == nil ? .unavailable : .demo(Self.landscape) }
+        func startCamera(facing: CameraFacing, depth _: Bool) async -> (status: CameraHardwareStatus, depthSupport: CameraDepthSupport) {
+            (camera == nil ? .unavailable : .demo(Self.landscape), .init(lidar: false, live: false))
+        }
         func stopCamera() {}
         func restoreCameraShots() -> [CameraShotNotice] { [] }
         func storeCameraShots(_ notices: [CameraShotNotice]) {}
+        func restoreCameraPreferences() -> CameraPreferences { CameraPreferences() }
+        func storeCameraPreferences(_ preferences: CameraPreferences) {}
 
         func takePhoto(_ capture: CameraCapture) async -> (ComposerImageImport?, Bool) {
             guard let data = CameraPhotoRenderer.render(Self.landscape, layers: capture.layers) else { return (nil, false) }
