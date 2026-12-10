@@ -61,3 +61,31 @@ test("saving the night form sends the selection to the night setting alone", asy
   assert.deepEqual(puts, [{ path: "/api/settings/night", body: { model: "example/chat", thinking: "off" } }]);
   assert.equal((screen.getByRole("combobox", { name: "モデル" }) as HTMLSelectElement).value, "example/reasoner");
 });
+
+test("the night setting follows the daytime pair when the night default model is not offered", async (t) => {
+  t.after(cleanup);
+  const models: SettingsResponse["models"] = [
+    { provider: "example", id: "reasoner", name: "Reasoner", context_window: 128000, thinking_levels: ["low", "high"] },
+  ];
+  const show = async (night_default: SettingsResponse["night_default"]) => {
+    const settings: SettingsResponse = {
+      models, default: { model: "example/reasoner", thinking: "low" }, night_default, selection: null, night_selection: null,
+    };
+    const api = createApi(async (path) => path === "/api/settings" ? Response.json(settings) : Response.json({ outfit: null, poses: [] }), {
+      onUnauthorized: () => assert.fail("Unexpected 401"),
+    });
+    const view = render(<Settings api={api} agentName="Iris" />);
+    const thinking = await screen.findByRole("combobox", { name: "夜の思考の深さ" });
+    const shown = { current: view.container.querySelectorAll(".settings-current")[1]?.textContent ?? "", value: (thinking as HTMLSelectElement).value };
+    cleanup();
+    return shown;
+  };
+  // The default night model is gone: the runner uses the daytime model and thinking level as they are.
+  const missing = await show({ model: "example/missing", thinking: "high" });
+  assert.match(missing.current, /日中と同じ.*低い/);
+  assert.equal(missing.value, "low");
+  // Only the night thinking level is set: it still applies to the daytime model.
+  const thinkingOnly = await show({ thinking: "high" });
+  assert.match(thinkingOnly.current, /既定.*高い/);
+  assert.equal(thinkingOnly.value, "high");
+});

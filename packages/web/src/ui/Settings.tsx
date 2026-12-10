@@ -27,15 +27,15 @@ function daytime(settings: SettingsResponse): Effective {
 /**
  * What the runner uses for the verifier and curator (ADR-0044): the saved night
  * selection, the daytime one if that is no longer offered, else the daytime one
- * with the night defaults in its place.
+ * with the night defaults in its place, or as it is if the default night model
+ * is not offered.
  */
 function night(settings: SettingsResponse): Effective {
   if (settings.night_selection && offered(settings, settings.night_selection.model)) return { selection: settings.night_selection, label: "保存した設定" };
   const day = daytime(settings)?.selection;
-  if (settings.night_selection) return day && { selection: day, label: "日中と同じ" };
   const fallback = settings.night_default;
-  if (!fallback) return day && { selection: day, label: "日中と同じ" };
-  const model = fallback.model && offered(settings, fallback.model) ? fallback.model : day?.model;
+  if (settings.night_selection || !fallback || (fallback.model && !offered(settings, fallback.model))) return day && { selection: day, label: "日中と同じ" };
+  const model = fallback.model ?? day?.model;
   const thinking = fallback.thinking ?? day?.thinking;
   return model && thinking ? { selection: { model, thinking }, label: "既定" } : undefined;
 }
