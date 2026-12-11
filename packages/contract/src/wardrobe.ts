@@ -21,6 +21,20 @@ export const WARDROBE_SAMPLE_MAX_BYTES = 512 * 1024;
 export type Outfit = { id: string; name: string; prompt: string };
 export type OutfitRef = Pick<Outfit, "id" | "name">;
 
+/**
+ * Who added an outfit: the agent, her owner, or a sender of another
+ * deployment, named by its ServiceAccount (a gift). Editing keeps it (ADR-0122).
+ */
+export type OutfitAuthor = { by: "self" | "owner"; from?: never } | { by: "gift"; from: string };
+
+/**
+ * `POST /gifts/outfits` on the receiving backend, from a sender it allows
+ * (docs/wardrobe.md "ほかの配置から服を足す口"). Without `id` the backend gives one.
+ */
+export type WardrobeGiftRequest = Pick<Outfit, "name" | "prompt"> & { id?: string };
+/** `201` with the outfit added, or `200` with the sender's outfit of the same tags already there. */
+export type WardrobeGiftResponse = OutfitRef;
+
 /** `/memory/avatar/wardrobe.yaml`. `wearing` is an ID in `outfits`, or null in an empty wardrobe. */
 export type WardrobeFile = { wearing: string | null; outfits: Outfit[] };
 
