@@ -114,6 +114,7 @@ Status の「未実装」は、Accepted の決定、またはその項のうち�
 | 0108 | [家は会話の正であり、接点を 3 つの継ぎ目に限る](0108-the-house-as-the-home-of-conversation-behind-three-seams.md) | Accepted |
 | 0109 | [互換の分岐には消す版を書き、その版を出したら CI で落とす](0109-mark-compat-branches-with-the-version-to-remove-them.md) | Accepted |
 | 0110 | [サブエージェントのセッションにもオーナーの拡張を読み込む](0110-load-owner-extensions-in-sub-agent-sessions.md) | Accepted |
+| 0111 | [`ask-agent` は返事の URL のファイル部品を、頼んだ相手と同じオリジンからだけ取ってくる](0111-fetch-url-file-parts-from-the-asked-agents-origin.md) | Accepted |
 | 0112 | [人とエージェントに見せる時刻は配置の時間帯で描き、保存と部品の間の時刻は変えない](0112-show-times-in-the-deployments-time-zone-and-keep-stored-times.md) | Accepted |
 | 0114 | [家からエージェントへの届け待ちは種類を付けた 1 本の一覧で返し、家のプラグインは種類の表で受ける](0114-return-house-deliveries-as-one-list-with-kinds.md) | Accepted |
 | 0115 | [家は居場所と会話の正を持ち、部屋の言葉は同じ部屋の起きているエージェントに届く](0115-the-house-keeps-presence-and-conversation-and-room-speech-reaches-awake-agents-in-the-room.md) | Accepted |
