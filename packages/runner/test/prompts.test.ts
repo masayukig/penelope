@@ -52,6 +52,11 @@ test("the system prompt says commands can run in the background and their ends c
   assert.match(prompt, /source `job`/);
 });
 
+test("without a bash limit the prompt does not announce one", () => {
+  const places = { memory: "/memory", sources: "/sources", home: "/home/agent" };
+  assert.doesNotMatch(systemPrompt(identity, places, []), /`bash`[^\n]*seconds/);
+});
+
 test("a sub-agent is not told of background jobs, which it does not have", async () => {
   const places = await memory({});
   const prompt = subAgentSystemPrompt(identity, places, { name: "a", purpose: "p", cwd: "/home/agent/agents/a" });
@@ -193,6 +198,14 @@ test("the connectors are listed with their hosts and where their documents are",
   assert.ok(prompt.includes("github.com"));
   assert.ok(prompt.includes("<location>/etc/penelope/connectors/github.md</location>"));
   assert.ok(prompt.indexOf("<connectors>") < prompt.indexOf("# Memory"), "before her memory files");
+});
+
+test("a sub-agent sees the bash limit in its working environment, before the connectors", () => {
+  const places = { memory: "/memory", sources: "/sources", home: "/home/agent" };
+  const prompt = subAgentSystemPrompt(identity, places, { name: "a", purpose: "p", cwd: places.home }, {
+    bashTimeoutSeconds: 3, connectors: { dir: "/etc/penelope/connectors", list: [github] },
+  });
+  assert.match(prompt, /# Where you are[\s\S]*`bash`[^\n]*3 seconds[\s\S]*# Connectors/);
 });
 
 test("without connectors the prompt has no section for them", async () => {
