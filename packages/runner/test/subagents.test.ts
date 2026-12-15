@@ -211,6 +211,28 @@ test("a sub-agent loads the owner's extensions but not the memory's", async () =
   assert.ok(calls.find(isMain)!.tools.includes("memory_greet"), "the main agent still has the memory extension");
 });
 
+test("closing a sub-agent leaves the owner's virtual model working for the main agent", async () => {
+  const { fake, start, calls, config } = await world();
+  config.ownerExtensionsDir = join(config.home, "..", "owner-extensions");
+  await mkdir(config.ownerExtensionsDir);
+  await writeFile(join(config.ownerExtensionsDir, "index.ts"), `export default function (pi) {
+    pi.registerVirtualModel({ provider: "router", id: "auto", name: "Auto",
+      route: (request, ctx) => ({ model: ctx.modelRegistry.find(${JSON.stringify(PROVIDER)}, ${JSON.stringify(MODEL)}) }) });
+    pi.on("session_start", async (event, ctx) => { await pi.setModel(ctx.modelRegistry.find("router", "auto")); });
+  }`);
+  await start(script(() => ({ text: "ok" })));
+  await ask(fake, "subagent_start", { name: "routed", purpose: "p", prompt: "first" });
+  await until(() => notices(fake).length === 1);
+  assert.equal((await ask(fake, "subagent_close", { name: "routed" })).is_error, false);
+  // Guards against: the sub-agent's registration of router/auto replacing hers in the shared ModelRuntime, so that once
+  // the sub-agent's session is disposed every turn of hers fails with "This extension ctx is stale".
+  const before = calls.filter(isMain).length;
+  await ask(fake, "subagent_list");
+  const end = turnEnds(fake, "main").at(-1)!;
+  assert.equal(end.result, "done", end.reason);
+  assert.ok(calls.filter(isMain).length > before, "the main agent's model was called after the close");
+});
+
 test("more words go on in the same session; a closed sub-agent takes none, and its name is not used again", async () => {
   const { fake, start, calls, config } = await world();
   await start(script((call) => ({ text: call.lastText.includes("more") ? "the second answer" : "the first answer" })));
