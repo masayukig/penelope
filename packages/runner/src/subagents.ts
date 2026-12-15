@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { type AgentSession, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
 import { type HeartbeatSubAgent, isSubAgentName, type SubAgentNotice, type SubAgentStopReason, type TurnEndRequest } from "@penelope/contract";
 import type { Backend } from "@penelope/sandbox-client";
 
@@ -347,7 +347,11 @@ export class SubAgents {
       { bashTimeoutSeconds: this.config.bashTimeoutSeconds, ...(connectors ? { connectors } : {}) },
     );
     const dir = this.outbox.dir(record.name);
-    const setup = { ...this.setup, diskExtensions: { log: (line: string) => this.log(`sub-agent ${record.name}: ${line}`) } };
+    const setup = {
+      ...this.setup,
+      modelRuntime: keepingRegisteredVirtualModels(this.setup.modelRuntime),
+      diskExtensions: { log: (line: string) => this.log(`sub-agent ${record.name}: ${line}`) },
+    };
     const { session } = await openSession(setup, prompt, SessionManager.open(record.session, dir, record.cwd), record.cwd);
     return session;
   }
@@ -447,4 +451,29 @@ export class SubAgents {
     this.tasks.add(task);
     void task.finally(() => this.tasks.delete(task));
   }
+}
+
+/**
+ * The shared ModelRuntime as a sub-agent's session sees it: a virtual model already registered, by her own session
+ * loading the same owner extension, stays as it is. Pi binds a virtual model's route to the extension runtime that
+ * registered it, and disposing a sub-agent's session invalidates that runtime; had the sub-agent's registration
+ * replaced hers, every later turn of hers would fail with "This extension ctx is stale". The sub-agent routes through
+ * her registration instead, which lives as long as her session.
+ */
+// shortcut: a virtual model only a sub-agent registers stays in the runtime after its session is disposed, stale; fine
+// while the owner's extensions are the same for her and the sub-agents. Unregister it on close if they ever differ.
+export function keepingRegisteredVirtualModels(runtime: ModelRuntime): ModelRuntime {
+  return new Proxy(runtime, {
+    get(target, key) {
+      if (key === "registerVirtualModel") {
+        return (definition: Parameters<ModelRuntime["registerVirtualModel"]>[0]) => {
+          if (!target.getModel(definition.provider, definition.id)) target.registerVirtualModel(definition);
+        };
+      }
+      // A sub-agent's extension removing a virtual model would remove hers.
+      if (key === "unregisterVirtualModel") return () => {};
+      const value: unknown = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
