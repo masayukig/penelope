@@ -21,10 +21,12 @@ import { modelRef, type NightTurnStage, type TurnResult } from "@penelope/contra
 import { bridgeExtensionPath, bridgeFailure, CLAUDE_BRIDGE_MODELS, CLAUDE_BRIDGE_PROVIDER, ClaudeBridgeUnavailable, guardBridgeErrors } from "./claude-bridge.ts";
 import type { Config } from "./config.ts";
 import { imageLimitExtension } from "./image-limit.ts";
+import { deploymentMcp } from "./mcp.ts";
 import type { TurnModels } from "./model-settings.ts";
 import type { DaytimeRecords, MemoryFile } from "./night-memory.ts";
 import type { MemoryRead } from "./memory-reads.ts";
 import { longCommandHint } from "./prompts.ts";
+import { requestContextExtension, type RequestContexts } from "./request-context.ts";
 import { type ExtensionNotice, type MemoryExtensionTrials, SessionExtensions } from "./extensions.ts";
 import { errorMessage, writeAtomic } from "./util.ts";
 
@@ -39,6 +41,7 @@ export interface PiSetup {
   /** The runner's own factories, given to Pi as they are. */
   extensions: ExtensionFactory[];
   imageLimits?: ReadonlyMap<string, number> | undefined;
+  requestContexts?: () => RequestContexts | undefined;
   /** Night workers use only the supplied file tools, with no skills or other resources. */
   fileOnly?: boolean;
   /** Opt in to the owner's extensions; with trials, only for her own session, also to memory extensions. */
@@ -118,8 +121,12 @@ function bashTimeoutExtension(seconds: number): ExtensionFactory {
   };
 }
 
+const MCP_NAME = "deployment-mcp";
+const MCP_PATH = `<inline:${MCP_NAME}>`;
+
 export interface OpenSession {
   session: AgentSession;
+  close(): Promise<void>;
   /** Refresh changed disk extensions and return any new diagnostics for this turn. */
   beforeTurn(): Promise<ExtensionNotice[]>;
   finishTurn(result: TurnResult): Promise<void>;
@@ -170,6 +177,7 @@ export async function openSession(
   let loaded = await disk?.prepare();
   const bridgePath = setup.turnModels && await bridgeExtensionPath(config.claudeBridge, config.agentDir, setup.log);
   const extensionPaths = [...(bridgePath ? [bridgePath] : []), ...(disk?.paths ?? [])];
+  const mcp = !fileOnly && config.mcpConfigFile ? deploymentMcp(config.mcpConfigFile, setup.log) : undefined;
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.home,
     agentDir: config.agentDir,
@@ -181,7 +189,9 @@ export async function openSession(
       ...(config.bashTimeoutSeconds ? [bashTimeoutExtension(config.bashTimeoutSeconds)] : []),
       ...(bridgePath ? [guardBridgeErrors] : []),
       ...(setup.imageLimits?.size ? [imageLimitExtension(setup.imageLimits)] : []),
+      ...(setup.requestContexts ? [requestContextExtension(setup.requestContexts)] : []),
       ...(fileOnly ? [] : [createCodemodeExtension({ mode: "on" })]),
+      ...(mcp ? [{ name: MCP_NAME, factory: mcp }] : []),
     ],
     additionalExtensionPaths: extensionPaths,
     noContextFiles: true,
@@ -194,7 +204,8 @@ export async function openSession(
   function checkExtensions(): boolean {
     const { extensions, errors } = resourceLoader.getExtensions();
     for (const { path, error } of errors) {
-      if (path !== bridgePath) disk?.report("load_error", path, error);
+      if (path === MCP_PATH) setup.log("MCP: extension failed to load");
+      else if (path !== bridgePath) disk?.report("load_error", path, error);
     }
     if (!bridgePath || bridgeBindingFailed) return false;
     if (errors.some(({ path }) => path === bridgePath) || !extensions.some(({ path }) => path === bridgePath)) {
@@ -225,10 +236,12 @@ export async function openSession(
       : { tools: ["+codemode"] }),
     customTools: setup.tools,
   });
-  if (disk || bridgePath) {
+  if (disk || bridgePath || mcp) {
     await session.bindExtensions({
       onError: ({ extensionPath, event, error }) => {
-        if (extensionPath === bridgePath) {
+        if (extensionPath === MCP_PATH) {
+          setup.log("MCP: extension handler failed");
+        } else if (extensionPath === bridgePath) {
           if (event === "session_start" || event === "register_provider") bridgeBindingFailed = true;
           setup.log("Claude bridge: a deployment extension handler failed; check the configuration and pinned versions");
         } else {
@@ -239,8 +252,27 @@ export async function openSession(
   }
   let bridgeReady = checkExtensions();
   setup.turnModels?.remember(session, diskExtensions?.trials !== undefined, () => bridgeReady);
+  let closing: Promise<void> | undefined;
+  async function closeSession(): Promise<void> {
+    try {
+      // Pi sends session_shutdown on reload, but dispose() does not. Only MCP needs it on close.
+      const extension = mcp && resourceLoader.getExtensions().extensions.find(({ path }) => path === MCP_PATH);
+      for (const shutdown of extension?.handlers.get("session_shutdown") ?? []) {
+        await shutdown({ type: "session_shutdown", reason: "quit" }, session.extensionRunner.createContext());
+      }
+    } catch {
+      setup.log("MCP: shutdown failed");
+    } finally {
+      try {
+        session.dispose();
+      } catch {
+        setup.log("Pi: session disposal failed");
+      }
+    }
+  }
   return {
     session,
+    close: () => closing ??= closeSession(),
     async beforeTurn() {
       if (!disk) return [];
       const key = await disk.prepare();
