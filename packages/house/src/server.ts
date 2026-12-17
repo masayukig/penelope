@@ -7,11 +7,12 @@ import { GatedAssertion, identify, TokenReview, type SenderCheck } from "@penelo
 
 import { ApnsClient, type ApnsSend } from "./apns.ts";
 import type { HouseConfig } from "./config.ts";
-import { Conflict, House, NotFound, type PersonCredential, type PersonEvent } from "./house.ts";
+import { Conflict, House, NotFound, RoomAccessDenied, type PersonCredential, type PersonEvent } from "./house.ts";
 import { apnsRegistrationOf, BodyTooLarge, cameraShotOf, cameraViewOf, conversationViewOf, framingOf, InvalidInput, locationOf, messageOf,
   pathReactionOf, personStatusChangeOf, pictureIdOf, reactionOf, readOf, replyOf, sampleBytesOf, sampleHashOf, speechOf, stockOrderIdOf, stockOrderOf, stockProgressOf, stockUploadOf,
   stockWaitOf, syncOf, wakeTimeOf, wardrobeCatalogOf } from "./input.ts";
 import { PeopleLogin } from "./login.ts";
+import { handleMcp, MCP_VERSION, rpcError } from "./mcp.ts";
 import { People } from "./people.ts";
 import { Push } from "./push.ts";
 import { StockError } from "./stock.ts";
@@ -57,9 +58,9 @@ type PublicRoute = [...RoutePath, access: "public", run: (input: PersonRequest) 
 type BearerRoute = [...RoutePath, access: "bearer", run: (input: SignedInRequest<Extract<PersonCredential, { kind: "bearer" }>>) => void | Promise<void>];
 type PersonRoute = [...RoutePath, access: PersonAccess, run: (input: SignedInRequest) => void | Promise<void>];
 
-type Options = { now?: () => number; log?: (line: string) => void; checks?: readonly SenderCheck[]; github?: typeof fetch; apnsSend?: ApnsSend };
+type Options = { now?: () => number; log?: (line: string) => void; checks?: readonly SenderCheck[]; github?: typeof fetch; relay?: typeof fetch; apnsSend?: ApnsSend };
 
-export async function startHouse(config: HouseConfig, { now = Date.now, log = console.error, checks = checksOf(config, now, log), github, apnsSend }: Options = {}) {
+export async function startHouse(config: HouseConfig, { now = Date.now, log = console.error, checks = checksOf(config, now, log), github, relay = fetch, apnsSend }: Options = {}) {
   const house = new House(config, now());
   const people = new People(house, now, log);
   const login = new PeopleLogin(config.auth.github, house, now, github);
@@ -80,6 +81,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
       }
       if (error instanceof Unauthorized) return send(response, 401, { error: HOUSE_ERRORS.unauthorized });
       if (error instanceof InvalidInput) return send(response, 400, { error: error.message });
+      if (error instanceof RoomAccessDenied) return send(response, 403, { error: error.message });
       if (error instanceof Conflict) return send(response, 409, { error: error.message });
       if (error instanceof NotFound) return send(response, 404, { error: error.message });
       if (error instanceof StockError) return send(response, error.status, { error: error.message });
@@ -139,6 +141,12 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     if (!path.startsWith("/v1/") && (method === "GET" || method === "HEAD") && await serveWeb(config.webDir, path, request, response)) return;
 
     const room = method === "POST" ? ROOM_ENTER.exec(path)?.[1] : undefined;
+    const mcp = path === "/v1/agent/mcp" ? config.mcp : undefined;
+    if (mcp && request.headers.origin !== undefined) return send(response, 403, { error: "wrong-origin" });
+    if (mcp && method !== "POST") {
+      response.setHeader("allow", "POST");
+      return send(response, 405, { error: "expected POST" });
+    }
     const view = path === "/v1/agent/house" && method === "GET";
     const leave = path === "/v1/agent/room" && method === "DELETE";
     const sync = path === "/v1/agent/sync" && method === "POST";
@@ -151,7 +159,7 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const stock = path === "/v1/agent/stock" && method === "GET";
     const progress = path === "/v1/agent/stock/progress" && method === "PUT";
     const stockPicture = method === "PUT" || method === "DELETE" ? STOCK_PICTURE.exec(path)?.[1] : undefined;
-    if (!view && !leave && !sync && !reply && !react && !locate && !image && !sample && !catalog && !stock && !progress && !stockPicture && !room) {
+    if (!mcp && !view && !leave && !sync && !reply && !react && !locate && !image && !sample && !catalog && !stock && !progress && !stockPicture && !room) {
       return send(response, 404, { error: HOUSE_ERRORS.notFound });
     }
 
@@ -160,6 +168,19 @@ export async function startHouse(config: HouseConfig, { now = Date.now, log = co
     const agent = identity.kind === "subject" ? house.agent(identity.subject) : undefined;
     if (!agent) return send(response, 401, { error: HOUSE_ERRORS.unauthorized });
 
+    if (mcp) {
+      const version = request.headers["mcp-protocol-version"];
+      if (version !== undefined && version !== MCP_VERSION) return send(response, 400, { error: "unsupported MCP version" });
+      let message: unknown;
+      try {
+        message = await readJson(request);
+      } catch (error) {
+        if (error instanceof InvalidInput) return send(response, 200, rpcError(null, -32700, "Parse error"));
+        throw error;
+      }
+      const answer = await handleMcp({ config: mcp, send: relay, house, agent }, message);
+      return send(response, answer ? 200 : 202, answer);
+    }
     if (view) return send(response, 200, house.view(agent, now()));
     if (locate) return send(response, 200, house.locate(agent, now()));
     if (image) return sendImage(response, house.agentImage(agent, image[1]!, now()));
