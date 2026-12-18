@@ -35,13 +35,13 @@ function databaseFile(t: TestContext): string {
   return join(dir, "house.sqlite");
 }
 
-async function open(t: TestContext, database = ":memory:", people = [{ login: "Lee", name: "Lee at home" }, { login: "sam", name: "Sam" }], { otherOwner, livingCapacity, allowedResidents, stockLimit, ...agentSettings }: { owner_login?: string; personal_url?: string; otherOwner?: string; livingCapacity?: number; allowedResidents?: string[]; stockLimit?: number } = {}, publicUrl = origin,
+async function open(t: TestContext, database = ":memory:", people = [{ login: "Lee", name: "Lee at home" }, { login: "sam", name: "Sam" }], { otherOwner, livingCapacity, allowedResidents, stockLimit, relay, ...agentSettings }: { relay?: typeof fetch; owner_login?: string; personal_url?: string; otherOwner?: string; livingCapacity?: number; allowedResidents?: string[]; stockLimit?: number } = {}, publicUrl = origin,
   push?: { config: unknown; send: (request: ApnsRequest) => Promise<ApnsResponse> }) {
   let now = Date.parse("2026-11-27T10:00:00Z");
   const config = parseConfig({
     name: "Example house", database, listen: { host: "127.0.0.1", port: 0 },
     rooms: [
-      { id: "living", name: "Living", description: "A place to talk", capacity: livingCapacity ?? null, allowed_residents: allowedResidents },
+      { id: "living", name: "Living", description: "A place to talk", capacity: livingCapacity ?? null, allowed_residents: allowedResidents, mcp_servers: relay ? ["calendar"] : undefined },
       { id: "bath", name: "Bath", description: "One at a time", capacity: 1 },
     ],
     agents: [{
@@ -50,6 +50,10 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
     }, ...(otherOwner === undefined ? [] : [{ id: "ivy", name: "Ivy", service_account: "example/ivy", owner_login: otherOwner }])],
     people,
     ...(push ? { apns: push.config } : {}),
+    mcp: relay && {
+      relay: { url: "https://relay.example.com", token_file: new URL("./oauth-secret.txt", import.meta.url).pathname },
+      servers: [{ id: "calendar", tools: [{ name: "create" }] }],
+    },
     stock: { dir: `${database === ":memory:" ? databaseFile(t) : database}.stock`, max_bytes_per_agent: stockLimit },
     web_dir: new URL("./web/", import.meta.url).pathname,
     auth: {
@@ -66,7 +70,7 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
     const [login, id] = new Headers(init?.headers).get("authorization")!.replace("Bearer example-", "").split(":");
     return Response.json({ id: Number(id), login, avatar_url: `https://avatars.example.com/u/${id}` });
   };
-  const server = await startHouse(config, { checks: [check], now: () => now, github, log: () => {}, ...(push ? { apnsSend: push.send } : {}) });
+  const server = await startHouse(config, { checks: [check], now: () => now, github, relay, log: () => {}, ...(push ? { apnsSend: push.send } : {}) });
   t.after(server.close);
   const request = (path: string, headers?: HeadersInit, method = "GET", body?: unknown) => {
     const requestHeaders = new Headers(headers);
@@ -148,6 +152,275 @@ async function open(t: TestContext, database = ":memory:", people = [{ login: "L
   }
   return { request, agent, login, signIn, withCookie: (cookie: string) => asPerson({ cookie }), appCode, exchange, signInApp, close: server.close, advance: (ms: number) => { now += ms; } };
 }
+
+const approval = {
+  id: "5d62ec7e-79cf-4623-b45a-d723448c04ab", source: { kind: "house-tool", name: "Calendar", asker: "Example" },
+  requested_at: "2026-11-27T09:59:00Z", expires_at: "2026-12-04T09:59:00Z", title: "Book club", summary: "Friday",
+  question: "Send invitations?", fields: [{ label: "Guest", value: "lee@example.com" }], effect: "Sends an invitation.",
+  choices: ["once", "deny"], always: { unavailable: "Ask every time." },
+};
+const approvalPath = `/api/approvals/${approval.id}`;
+const relayPath = `https://relay.example.com/v1/servers/calendar/approvals/${approval.id}`;
+const ask = () => Response.json(approval, { status: 202 });
+
+async function callCalendar(house: Awaited<ReturnType<typeof open>>) {
+  assert.equal((await house.agent("/rooms/living/enter", "POST")).status, 200);
+  const response = await house.agent("/mcp", "POST", {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "calendar__create", arguments: { day: "Friday" } },
+  });
+  return (await response.json()).result;
+}
+
+test("a relay's 202 returns a waiting ID and only the owner can see the request", async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async () => ask() });
+  const lee = await house.signIn();
+  const sam = await house.signIn("sam");
+  const result = await callCalendar(house);
+  assert.equal(result.isError, false);
+  assert.match(result.content[0].text, new RegExp(approval.id));
+  const row = { agent_id: "fern", room_id: "living", tool: "calendar__create", state: { status: "pending" } };
+  const { id, source, requested_at, expires_at, title, summary } = approval;
+  assert.deepEqual(await (await lee.call("/api/approvals")).json(), {
+    enabled: true, pending: [{ id, source, requested_at, expires_at, title, summary, ...row }], history: [],
+  });
+  assert.deepEqual(await (await lee.call(approvalPath)).json(), { ...approval, ...row });
+  assert.deepEqual(await (await sam.call("/api/approvals")).json(), { enabled: false, pending: [], history: [] });
+  assert.equal((await sam.call(approvalPath)).status, 404);
+  assert.equal((await house.request("/api/approvals", { "x-test-agent": "fern" })).status, 401);
+});
+
+test("the owner alone receives an empty approvals SSE when a tool needs approval", { timeout: 3000 }, async (t) => {
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async () => ask() });
+  const owner = await (await house.signIn()).stream();
+  const other = await (await house.signIn("sam")).stream();
+  await callCalendar(house);
+  assert.deepEqual(await owner.next("approvals"), {});
+  await other.next("room", "approvals");
+  await house.agent("/room", "DELETE");
+  await other.next("room", "approvals");
+  await owner.close();
+  await other.close();
+});
+
+test("a tool result resembling an approval stays a result, and an invalid 202 fails closed", async (t) => {
+  const result = { content: [], structuredContent: approval };
+  const responses = [Response.json(result), Response.json({ ...approval, choices: ["once", "always", "deny"] }, { status: 202 })];
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async () => responses.shift()! });
+  assert.deepEqual(await callCalendar(house), result);
+  assert.equal((await callCalendar(house)).isError, true);
+  const lee = await house.signIn();
+  assert.deepEqual(await (await lee.call("/api/approvals")).json(), { enabled: true, pending: [], history: [] });
+});
+
+test("a duplicate approval ID cannot replace the first question", async (t) => {
+  let title = approval.title;
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async () => Response.json({ ...approval, title }, { status: 202 }) });
+  await callCalendar(house);
+  title = "Other meeting";
+  assert.equal((await callCalendar(house)).isError, true);
+  const lee = await house.signIn();
+  assert.equal((await (await lee.call(approvalPath)).json()).title, approval.title);
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const answerPath = `${approvalPath}/answer`;
+const accepted = { choice: "once", answered_at: "2026-11-27T10:00:00Z" };
+const finished_at = "2026-11-27T10:00:05Z";
+const calendarResult = { content: [{ type: "text", text: "Saved" }], structuredContent: { event: "book-club" } };
+const succeeded = { id: approval.id, status: "succeeded", ...accepted, finished_at, result: calendarResult };
+
+test("only the owner can send one offered choice, even from two devices", async (t) => {
+  const answers: unknown[] = [];
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async (url, init) => {
+    if (String(url).endsWith("/tools/call")) return ask();
+    if (String(url) === relayPath) return Response.json({ id: approval.id, status: "running", ...accepted });
+    answers.push([String(url), init?.method, JSON.parse(String(init?.body))]);
+    return Response.json(accepted, { status: 202 });
+  } }, appOrigin);
+  await callCalendar(house);
+  const lee = await house.signIn();
+  const sam = await house.signIn("sam");
+  const phone = await house.signInApp();
+  const answer = (cookie: string, body: unknown) => house.request(answerPath, { cookie, origin: appOrigin }, "POST", body);
+  assert.equal((await answer(sam.cookie, { choice: "once" })).status, 404);
+  assert.equal((await lee.call(answerPath, "POST", undefined, { choice: "once" })).status, 403);
+  assert.equal((await answer(lee.cookie, { choice: "once", server: "other" })).status, 400);
+  assert.equal((await answer(lee.cookie, { choice: "always" })).status, 400);
+  const response = await phone.call(answerPath, "POST", undefined, { choice: "once" });
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), accepted);
+  const again = await answer(lee.cookie, { choice: "deny" });
+  assert.equal(again.status, 409);
+  assert.deepEqual(await again.json(), { error: "approval-closed" });
+  assert.deepEqual(answers, [[`${relayPath}/answer`, "POST", { choice: "once" }]]);
+  assert.deepEqual((await (await lee.call("/api/approvals")).json()).history[0].state, { status: "running", ...accepted });
+});
+
+test("a confirmed refusal closes the approval even while the result cannot be read", async (t) => {
+  const answers: unknown[] = [];
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async (url, init) => {
+    if (String(url).endsWith("/tools/call")) return ask();
+    if (String(url) === relayPath) return new Response(null, { status: 502 });
+    answers.push(init?.body);
+    return Response.json({ choice: "deny", answered_at: accepted.answered_at }, { status: 202 });
+  } });
+  await callCalendar(house);
+  const { cookie } = await house.signIn();
+  const send = (choice: string) => house.request(answerPath, { cookie, origin }, "POST", { choice });
+  assert.equal((await send("deny")).status, 202);
+  assert.equal((await send("once")).status, 409);
+  assert.deepEqual(answers, [JSON.stringify({ choice: "deny" })]);
+});
+
+test("a relay conflict retrieves the actual approval result without resending the answer", { timeout: 3000 }, async (t) => {
+  const requests: string[] = [];
+  const ack = deferred<void>();
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async (url) => {
+    if (String(url).endsWith("/tools/call")) return ask();
+    requests.push(String(url));
+    if (String(url) === `${relayPath}/answer`) return new Response(null, { status: 409 });
+    if (String(url) === relayPath) return Response.json({ id: approval.id, status: "denied", choice: "deny", answered_at: accepted.answered_at, finished_at });
+    ack.resolve();
+    return new Response(null, { status: 204 });
+  } });
+  await callCalendar(house);
+  const { cookie } = await house.signIn();
+  assert.equal((await house.request(answerPath, { cookie, origin }, "POST", { choice: "once" })).status, 409);
+  await ack.promise;
+  assert.deepEqual(requests, [`${relayPath}/answer`, relayPath, `${relayPath}/ack`]);
+  const [row] = rowsOf(await outingSync(house), "approval");
+  assert.equal(row?.event.status, "denied");
+  assert.ok(!("choice" in row.event));
+});
+
+test("an answer with no relay configured leaves the pending approval readable", async (t) => {
+  const database = databaseFile(t);
+  const first = await open(t, database, undefined, { owner_login: "lee", relay: async () => ask() });
+  await callCalendar(first);
+  await first.close();
+
+  const house = await open(t, database, undefined, { owner_login: "lee" });
+  const lee = await house.signIn();
+  const response = await house.request(answerPath, { cookie: lee.cookie, origin }, "POST", { choice: "once" });
+  assert.equal(response.status, 503);
+  const detail = await lee.call(approvalPath);
+  assert.equal(detail.status, 200);
+  assert.deepEqual((await detail.json()).state, { status: "pending" });
+});
+
+test("a lost approval answer blocks another choice until the relay confirms pending", async (t) => {
+  let confirmed = false;
+  const answers: unknown[] = [];
+  const house = await open(t, undefined, undefined, { owner_login: "lee", relay: async (url, init) => {
+    if (String(url).endsWith("/tools/call")) return ask();
+    if (String(url) === relayPath) return Response.json({ id: confirmed ? approval.id : "wrong-id", status: "pending" });
+    answers.push(init?.body);
+    throw new Error("lost");
+  } });
+  await callCalendar(house);
+  const lee = await house.signIn();
+  const send = () => house.request(answerPath, { cookie: lee.cookie, origin }, "POST", { choice: "deny" });
+  assert.equal((await send()).status, 503);
+  assert.equal((await lee.call(approvalPath)).status, 503);
+  assert.equal((await send()).status, 503);
+  confirmed = true;
+  assert.deepEqual((await (await lee.call(approvalPath)).json()).state, { status: "pending" });
+  assert.deepEqual(answers, [JSON.stringify({ choice: "deny" })]);
+});
+
+test("a completed approval is acknowledged at the relay and delivered once only to the original awake agent", { timeout: 3000 }, async (t) => {
+  const ack = deferred<unknown>();
+  const house = await open(t, undefined, undefined, { owner_login: "lee", otherOwner: "lee", relay: async (url, init) => {
+    if (String(url).endsWith("/tools/call")) return ask();
+    if (String(url) === `${relayPath}/answer`) return Response.json(accepted, { status: 202 });
+    if (String(url) === relayPath && init?.method === "GET") return Response.json(succeeded);
+    ack.resolve([String(url), init?.method, init?.body]);
+    return new Response(null, { status: 204 });
+  } });
+  await callCalendar(house);
+  await house.agent("/room", "DELETE");
+  const lee = await house.signIn();
+  const tab = await lee.stream();
+  const response = await house.request(answerPath, { cookie: lee.cookie, origin }, "POST", { choice: "once" });
+  assert.equal(response.status, 202);
+  assert.deepEqual(await ack.promise, [`${relayPath}/ack`, "POST", "{}"]);
+  await tab.next("approvals");
+  await tab.next("approvals");
+  const detail = async () => (await (await lee.call(approvalPath)).json()).state;
+  assert.deepEqual(await detail(), { status: "succeeded", ...accepted, finished_at, delivery: { status: "pending" } });
+  assert.deepEqual(rowsOf(await outingSync(house, "fern", asleep), "approval"), []);
+  assert.deepEqual(rowsOf(await outingSync(house, "ivy"), "approval"), []);
+  const rows = rowsOf(await outingSync(house), "approval");
+  const id = rows[0]!.event.id;
+  assert.deepEqual(rows, [{ kind: "approval", stream: "dm.approvals", delivery: "now", owner: false, event: {
+    id, kind: "approval", approval_id: approval.id, agent_id: "fern", tool: "calendar__create",
+    occurred_at: finished_at, status: "succeeded", result: calendarResult,
+  } }]);
+  await outingSync(house, "ivy", awake, [id]);
+  assert.deepEqual(rowsOf(await outingSync(house), "approval"), rows);
+  assert.deepEqual(rowsOf(await outingSync(house, "fern", awake, [id]), "approval"), []);
+  assert.deepEqual(await tab.next("approvals"), {});
+  assert.deepEqual((await detail()).delivery, { status: "delivered", at: "2026-11-27T10:00:00.000Z" });
+  await tab.close();
+});
+
+test("a restart fetches an unanswered approval's expiry without a screen and retries only a lost relay ack", { timeout: 3000 }, async (t) => {
+  const database = databaseFile(t);
+  const first = await open(t, database, undefined, { owner_login: "lee", relay: async () => ask() });
+  await callCalendar(first);
+  await first.close();
+  const requests: string[] = [];
+  const lost = deferred<void>();
+  const second = await open(t, database, undefined, { owner_login: "lee", relay: async (url) => {
+    requests.push(String(url));
+    if (String(url) === relayPath) return Response.json({ id: approval.id, status: "expired", finished_at: approval.expires_at });
+    lost.resolve();
+    throw new Error("ack lost");
+  } });
+  await lost.promise;
+  const rows = rowsOf(await outingSync(second), "approval");
+  assert.equal(rows[0]?.event.status, "expired");
+  await second.close();
+  const retried = deferred<void>();
+  const third = await open(t, database, undefined, { owner_login: "lee", relay: async (url) => {
+    requests.push(String(url));
+    retried.resolve();
+    return new Response(null, { status: 204 });
+  } });
+  await retried.promise;
+  assert.deepEqual(requests, [relayPath, `${relayPath}/ack`, `${relayPath}/ack`]);
+  assert.deepEqual(rowsOf(await outingSync(third), "approval"), rows);
+  third.advance(24 * 60 * 60_000);
+  assert.deepEqual(rowsOf(await outingSync(third), "approval"), []);
+  const lee = await third.signIn();
+  const state = (await (await lee.call(approvalPath)).json()).state;
+  assert.deepEqual(state.delivery, { status: "expired", at: "2026-11-28T10:00:00.000Z" });
+});
+
+test("changing owners hides the original approval from both people and prevents delivery", { timeout: 3000 }, async (t) => {
+  const database = databaseFile(t);
+  const first = await open(t, database, undefined, { owner_login: "lee", relay: async () => ask() });
+  await callCalendar(first);
+  await first.close();
+  const ack = deferred<void>();
+  const house = await open(t, database, undefined, { owner_login: "sam", relay: async (url) => {
+    if (String(url) === relayPath) return Response.json(succeeded);
+    ack.resolve();
+    return new Response(null, { status: 204 });
+  } });
+  await ack.promise;
+  for (const login of ["lee", "sam"]) {
+    const person = await house.signIn(login);
+    assert.equal((await person.call(approvalPath)).status, 404);
+    assert.deepEqual((await (await person.call("/api/approvals")).json()).history, []);
+  }
+  assert.deepEqual(rowsOf(await outingSync(house), "approval"), []);
+});
 
 const phoneKey = createECDH("prime256v1");
 phoneKey.setPrivateKey(Buffer.from("01".padStart(64, "0"), "hex"));
@@ -3856,6 +4129,8 @@ test("deleting a speech does not carry its reactions over to a new speech at the
 
 function removeReactionSchema(db: DatabaseSync) {
   db.exec(`
+    DROP TABLE approval_pending;
+    DROP TABLE approvals;
     DROP TABLE person_status_pending;
     DROP TABLE person_status;
     DROP TRIGGER remove_speech_reactions;
@@ -4171,6 +4446,8 @@ test("a version 17 house keeps pending joined entries and batched departures whe
       INSERT INTO pending SELECT * FROM saved;
       DROP TABLE saved;
       CREATE INDEX pending_by_expiry ON pending (expires_ms);
+      DROP TABLE approval_pending;
+      DROP TABLE approvals;
       PRAGMA user_version = 17;
     `);
   }
@@ -4188,7 +4465,7 @@ test("a version 16 house adds empty person status without losing a signed-in res
   await old.close();
   {
     using db = new DatabaseSync(database);
-    db.exec("DROP TABLE IF EXISTS person_status_pending; DROP TABLE IF EXISTS person_status; PRAGMA user_version = 16;");
+    db.exec("DROP TABLE approval_pending; DROP TABLE approvals; DROP TABLE IF EXISTS person_status_pending; DROP TABLE IF EXISTS person_status; PRAGMA user_version = 16;");
   }
   const upgraded = await open(t, database);
   assert.deepEqual((await upgraded.withCookie(cookie).view()).you.person_status, { sleep: null, note: null });
