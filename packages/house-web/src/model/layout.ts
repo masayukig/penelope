@@ -19,7 +19,7 @@ type LayoutInput = {
 export function layoutOf({ house, route, width, preferFolded, profile, entryRoom, wasShowingOuting }: LayoutInput) {
   const phone = width === "phone";
   const wide = width === "wide";
-  const folded = !phone && preferFolded;
+  const folded = wide || (width === "desktop" && preferFolded);
   const myRoomId = myRoom({ house });
   const mine = house.rooms.find(({ id }) => id === myRoomId);
   const peeked = route.at === "peek" ? house.rooms.find(({ id }) => id === route.room) : undefined;
@@ -65,10 +65,14 @@ export function layoutOf({ house, route, width, preferFolded, profile, entryRoom
 
   return {
     primary, folded, mine, selected,
+    wideFloor: wide ? {
+      shownRooms: [primary === "place" && talkKey?.kind === "room" ? talkKey.room_id : undefined, visiblePeek?.id],
+      outingShown: viewedOuting,
+    } : undefined,
     peeked, hidePeek, visiblePeek, swapped, sidePeek, peekReadable,
     conversation, outing, outingOpen, automaticOuting, keepClosedOuting, talkKey, access,
     directKey, directAvailability, readable, viewedRoom, viewedOuting, foreground,
-    placeNarrow: phone || (wide && profile === "stock") || (!folded && peeked !== undefined),
+    placeNarrow: phone || (wide && profile === "stock"),
     openTalkFromTile: phone || directKey !== undefined || (selected !== undefined && selected.id !== mine?.id),
   };
 }
