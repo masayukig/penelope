@@ -1,6 +1,6 @@
 import { Avatar } from "@astryxdesign/core/Avatar";
 import { Icon } from "@astryxdesign/core/Icon";
-import type { MouseEvent, ReactNode } from "react";
+import { createContext, type MouseEvent, type ReactNode, useContext } from "react";
 
 import type { AgentActivity, Expression, HouseActor, HouseAwayResident, HousePersonOccupant, HousePersonView, HousePersonIdentity } from "@penelope/contract";
 
@@ -9,6 +9,8 @@ import { ExternalIcon, MoonIcon, WarningIcon } from "./icons.tsx";
 import { PersonNoteLine, PersonSleepLine } from "./PersonStatus.tsx";
 import { UnreadBadge } from "./UnreadBadge.tsx";
 import { activityLabel, timeOf, withUnread, words } from "./words.ts";
+
+export const ApprovalCounts = createContext<ReadonlyMap<string, number>>(new Map());
 
 export type Shown = HousePersonOccupant | HouseAwayResident;
 type AvatarResident = Shown | HousePersonIdentity;
@@ -76,7 +78,7 @@ export function avatarOf(resident: AvatarResident, expression: Expression = "neu
 
 type AvatarProps = { resident: AvatarResident; size: AvatarSize; expression?: Expression | undefined; plain?: boolean; named?: boolean };
 
-export function ResidentAvatar({ resident, size, expression, plain = false, named = false }: AvatarProps) {
+export function ResidentAvatar({ resident, size, expression, plain = false, named = false, approval = false }: AvatarProps & { approval?: boolean }) {
   const asleep = !plain && isResidentAsleep(resident);
   const src = avatarOf(resident, expression);
   return (
@@ -89,6 +91,7 @@ export function ResidentAvatar({ resident, size, expression, plain = false, name
         shape="rounded"
         tooltip={false}
       />
+      {approval && <span className="approval-mark" aria-hidden>承</span>}
       {asleep ? (
         <span className="resident-moon" aria-hidden>
           <MoonIcon width={Math.max(10, Math.round(size * 0.3))} height={Math.max(10, Math.round(size * 0.3))} />
@@ -100,14 +103,17 @@ export function ResidentAvatar({ resident, size, expression, plain = false, name
   );
 }
 
-export function ProfileFace({ onProfile, ...avatar }: AvatarProps & { resident: Shown } & ProfileTrigger) {
+export function ProfileFace({ onProfile, showApproval = false, ...avatar }: AvatarProps & { resident: Shown; showApproval?: boolean } & ProfileTrigger) {
+  const counts = useContext(ApprovalCounts);
   if (!onProfile) return <ResidentAvatar {...avatar} />;
   const { resident } = avatar;
+  const approval = showApproval && resident.kind === "agent" && counts.has(resident.id);
   return (
     <button type="button" className="profile-face" aria-label={words.openProfile(resident.name)}
-      aria-description={!avatar.plain && resident.kind === "person" && isResidentAsleep(resident) ? words.asleep : undefined}
+      aria-description={approval ? "承認待ち" :
+        !avatar.plain && resident.kind === "person" && isResidentAsleep(resident) ? words.asleep : undefined}
       onClick={(event) => onProfile(resident, event.currentTarget)}>
-      <span aria-hidden><ResidentAvatar {...avatar} named={false} /></span>
+      <span aria-hidden><ResidentAvatar {...avatar} named={false} approval={approval} /></span>
     </button>
   );
 }
@@ -204,10 +210,10 @@ export function ResidentDetails({ resident, showMoodFace = false }: { resident: 
   );
 }
 
-export function ResidentCard({ resident, self, onProfile, compact = false, ...direct }: { resident: Shown; self: boolean; compact?: boolean } & DirectLinkProps & ProfileTrigger) {
+export function ResidentCard({ resident, self, onProfile, compact = false, showApproval = false, ...direct }: { resident: Shown; self: boolean; compact?: boolean; showApproval?: boolean } & DirectLinkProps & ProfileTrigger) {
   return (
     <li className="resident">
-      <ProfileFace resident={resident} size={compact ? 32 : 40} onProfile={onProfile} />
+      <ProfileFace showApproval={showApproval} resident={resident} size={compact ? 32 : 40} onProfile={onProfile} />
       <div className="resident-body">
         <div className="resident-name">
           <span className="resident-name-text" translate="no">
@@ -235,7 +241,7 @@ function PersonStatusLines({ resident, showMoon = true }: { resident: Shown; sho
 export function CompactResident({ resident, detail, onProfile }: { resident: Shown; detail?: ReactNode } & ProfileTrigger) {
   return (
     <li className={resident.kind === "person" ? "rail-resident rail-resident-person" : "rail-resident"}>
-      <ProfileFace resident={resident} size={24} plain={resident.kind === "agent"} onProfile={onProfile} />
+      <ProfileFace showApproval resident={resident} size={24} plain={resident.kind === "agent"} onProfile={onProfile} />
       <div className="resident-body">
         <div className="rail-name" title={resident.name} translate="no">{resident.name}</div>
         <PersonStatusLines resident={resident} showMoon={false} />
@@ -249,7 +255,7 @@ export function AwayResident({ resident, self, detail, compact, faceSize, onProf
   if (compact) return <CompactResident resident={resident} detail={detail} onProfile={onProfile} />;
   return (
     <li className="resident resident-away">
-      <ProfileFace resident={resident} size={faceSize} plain={resident.kind === "agent"} onProfile={onProfile} />
+      <ProfileFace showApproval resident={resident} size={faceSize} plain={resident.kind === "agent"} onProfile={onProfile} />
       <div className="resident-body">
         <div className="resident-name">
           <span className="resident-name-text" translate="no">
