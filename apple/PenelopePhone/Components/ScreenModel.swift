@@ -46,6 +46,10 @@ struct ScreenSinks {
     var cameraControls: EventSink = .ignored
     var cameraFilm: EventSink = .ignored
     var cameraPoses: EventSink = .ignored
+    var approvalBanner: EventSink = .ignored
+    var approvalHeader: EventSink = .ignored
+    var approvalList: EventSink = .ignored
+    var approvalDetail: EventSink = .ignored
     var profile: EventSink = .ignored
     var profileStatus: EventSink = .ignored
     var loginHeader: EventSink = .ignored

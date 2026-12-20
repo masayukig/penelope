@@ -20,6 +20,7 @@ struct Navigation: Equatable, Sendable {
     var reactionSheet: ReactionSheet?
     var pendingResidentWidget: String?
     var pendingPushTap: HousePushDestination?
+    var showingApprovals = false
     var showingSettings = false
     var confirmingRemoval = false
     var removalNotice: ForgetResult?
@@ -47,6 +48,7 @@ struct NavigationDecision {
 
     var camera: Camera = .keep
     var allowsPushPermission = true
+    var approvalTab: ApprovalEvent.Tab?
     var movement: HouseRequest?
     var reaction: ReactionIntent?
 }
@@ -109,7 +111,10 @@ extension AppReduction {
         switch event {
         case .dmListOpened:
             state.navigation.pendingResidentWidget = nil
-            if home?.direct.isEmpty == false { state.navigation.showDM(.list) }
+            if home?.direct.isEmpty == false {
+                state.navigation.showingApprovals = false
+                state.navigation.showDM(.list)
+            }
         case .conversationOpened(let ref):
             state.navigation.pendingResidentWidget = nil
             if home?.contains(ref) == true { state.navigation.show(ref) }
@@ -175,15 +180,34 @@ extension AppReduction {
         default: break
         }
 
+        var approvalTab: ApprovalEvent.Tab?
+        switch event {
+        case .approval(.open): approvalTab = state.approvals.list?.pending.isEmpty == true ? .history : .pending
+        case .approval(.close), .settingsOpened, .residentWidgetOpened, .pushInspected(_, .tap):
+            state.navigation.showingApprovals = false
+        default: break
+        }
         var pushTarget: ConversationRef?
         if !state.inBackground, state.snapshotGeneration == state.generation,
             let scope = state.pushScope, let destination = state.navigation.pendingPushTap {
             state.navigation.pendingPushTap = nil
-            if destination.scope == scope, state.snapshot?.contains(destination.conversation) == true {
-                pushTarget = destination.conversation
+            if destination.scope == scope {
+                switch destination.target {
+                case .conversation(let ref):
+                    if home?.contains(ref) == true { pushTarget = ref }
+                case .approvals:
+                    if state.approvals.loadedGeneration == state.generation { approvalTab = .pending }
+                    else if !state.approvals.failed { state.navigation.pendingPushTap = destination }
+                }
             }
         }
-        if tappedPush || pushTarget != nil {
+        if state.approvals.list?.enabled != true { state.navigation.showingApprovals = false }
+        if let approvalTab, state.approvals.list?.enabled == true {
+            state.navigation.pendingResidentWidget = nil
+            state.navigation.showDM(nil)
+            state.navigation.showingApprovals = true
+            navigationDecision.approvalTab = approvalTab
+        } else if (tappedPush && state.navigation.pendingPushTap?.target != .approvals) || pushTarget != nil {
             state.navigation.pendingResidentWidget = nil
             if let pushTarget {
                 if home?.contains(pushTarget) == true { state.navigation.show(pushTarget) }
@@ -247,7 +271,7 @@ private extension HouseSnapshot.Room {
 
 extension AppState {
     var foregroundConversation: ConversationRef? {
-        guard sceneActive, !inBackground, !navigation.showingSettings, !navigation.confirmingRemoval,
+        guard sceneActive, !inBackground, !navigation.showingApprovals, !navigation.showingSettings, !navigation.confirmingRemoval,
             navigation.imageShown == nil, navigation.profile == nil, !navigation.showingResidents, camera.session == nil else { return nil }
         return navigation.selected
     }

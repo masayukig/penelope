@@ -4,7 +4,7 @@ public struct AccountBarProps: Equatable, Sendable {
     public let initial: String
     public let avatar: MediaProps?
     public let profile: ActionProps?
-    public let approvals: ConversationLabelProps?
+    public let approvals: ApprovalEntryProps?
     public let direct: ConversationLabelProps?
     public let viewingDM: Bool
 }
@@ -26,14 +26,15 @@ public struct DMListProps: Equatable, Sendable {
 }
 
 extension AppProps {
-    static func accountBar(_ state: AppState) -> AccountBarProps? {
+    static func accountBar(_ state: AppState, calendar: Calendar, now: Date?) -> AccountBarProps? {
         guard let home = state.snapshot else { return nil }
         let you = home.you
         let dm = home.direct.isEmpty ? nil : ConversationLabelProps(
             action: ActionProps(label: "DM", event: state.navigation.dm == .list ? .conversationClosed : .dmListOpened),
             unread: badge(home.unread.dms.values.reduce(0, +)))
         return AccountBarProps(initial: String(you.name.prefix(1)), avatar: face(you).map { media(.avatar($0), state: state) },
-            profile: profileAction(you, in: home), approvals: nil, direct: dm, viewingDM: state.navigation.dm != nil)
+            profile: profileAction(you, in: home), approvals: approvalEntry(state, calendar: calendar, now: now),
+            direct: dm, viewingDM: state.navigation.dm != nil)
     }
 
     static func dmList(_ state: AppState) -> DMListProps? {

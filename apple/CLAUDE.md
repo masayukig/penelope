@@ -122,6 +122,11 @@ make apple-build   # iPhone のアプリを simulator 向けに署名なしで b
   `dm-leave` と `dm-join` は家から離す・家に戻す確認、`dm-stop` と `dm-resume` は停止・再開の確認、
   `dm-stopping` と `dm-resuming` は依頼から確定、`dm-stopped` は停止中、
   `dm-timeout` は停止の確認期限切れ、`dm-stale` は写しが古い相手との DM を開く。
+  `approval-banner` は間取り、`approval-chat` は会話で承認の新着帯を表示する。
+  `approval-dm` は DM 一覧を開き、固定バーの承認待ちと DM の未読を並べて確認できる。
+  `approval-profile` はプロフィールの「窓口で見る」を 8 秒後に実行する。
+  `approval-list` は承認待ちの一覧、`approval-detail` は依頼の詳細を開く。
+  `approval-always` では「いつも許す」の範囲を確認した状態、`approval-receipt` では回答と配送の控えを確認できる。
   `reactions` ではリアクション付きの部屋を開き、チップの付け外し、長押し、検索、本文の `:name:` 表示を確認できる。
   `follow-end` では会話を開いたあとに画像付きの長文が届き、その後に「考えています…」が出て会話欄の高さが変わる。
   `profiles` の間取りでは、起きている住人、寝ている住人、外出中の担当住人、同期が切れた住人、人の顔からプロフィールを開ける。
@@ -152,6 +157,7 @@ make apple-build   # iPhone のアプリを simulator 向けに署名なしで b
   住人の顔は App Group コンテナのキャッシュで共有し、拡張はネットワークを使わない。
   実機の署名ではアプリと二つの拡張に同じ App Group を付け、アプリには Push Notifications と Communication Notifications を付ける。
   DEBUG の Simulator では `-PenelopeDemo push -PenelopePushDemoKey <Base64>` で、偽の家と使い捨ての P-256 秘密鍵を使える。
+  `-PenelopeDemo approval-push` では同じ鍵の指定を使って、承認の窓口への通知を確認できる。
   `-PenelopeDemo outing-push` では同じ鍵の指定を使って、閉じた外出先の会話への通知を確認できる。
 
 ## ロック画面のウィジェット

@@ -13,6 +13,15 @@
         enum Scene: String {
             case setup, login, floor, room, peek, recipients, undelivered, direct, media, offline, push, widgets, profiles, camera
             case reactions
+            case approvalList = "approval-list"
+            case approvalDetail = "approval-detail"
+            case approvalAlways = "approval-always"
+            case approvalReceipt = "approval-receipt"
+            case approvalBanner = "approval-banner"
+            case approvalChat = "approval-chat"
+            case approvalDM = "approval-dm"
+            case approvalProfile = "approval-profile"
+            case approvalPush = "approval-push"
             case dmFloor = "dm-floor"
             case dmList = "dm-list"
             case dmRoom = "dm-room"
@@ -59,7 +68,7 @@
             case wakeWaiting = "wake-waiting"
             case wakeTimeout = "wake-timeout"
 
-            var demoPush: Bool { self == .push || self == .outingPush }
+            var demoPush: Bool { self == .push || self == .outingPush || self == .approvalPush }
         }
 
         static var requested: Scene? {
@@ -68,6 +77,7 @@
         }
 
         private let scene: Scene
+        private(set) lazy var approvals = DemoApprovals(scene: scene)
         private let origin = URL(string: "https://house.example.com")!
         private var home = floor
         private var stream: AsyncStream<HouseStreamMessage>.Continuation?
@@ -144,12 +154,14 @@
             return switch scene {
             case .camera:
                 cameraScript(living)
-            case .room, .media, .followEnd, .reactions: [.conversationOpened(living)]
+            case .room, .media, .followEnd, .reactions, .approvalChat: [.conversationOpened(living)]
+            case .approvalProfile:
+                home.rooms[0].occupants.first { $0.id == "sora" }.map { [.profileOpened($0.ref)] } ?? []
             case .peek: [.conversationOpened(.room("den"))]
             case .recipients: [.conversationOpened(living), .toggleRecipient(living, "sora")]
             case .undelivered: [.conversationOpened(living), .toggleRecipient(living, "yuki"),
                 .messageChanged(living, "写真、よかったらあとで見てね。"), .sendMessage(living)]
-            case .dmList: [.dmListOpened]
+            case .dmList, .approvalDM: [.dmListOpened]
             case .dmRoom: [.conversationOpened(living), .conversationOpened(.dm("sora"))]
             case .dmLeave: [.conversationOpened(.dm("sora")), .residenceRequested("sora", .leave)]
             case .dmJoin: [.conversationOpened(.dm("mugi")), .residenceRequested("mugi", .join)]
@@ -235,7 +247,9 @@
             }
         }
 
-        func cameraEvents(after event: AppEvent) -> [AppEvent] { camera?.events(after: event) ?? [] }
+        func events(after event: AppEvent) -> [AppEvent] {
+            camera?.events(after: event) ?? approvals.events(after: event)
+        }
 
         var cameraSession: AVCaptureSession? { nil }
         let cameraViewfinder = CameraViewfinder(queue: DispatchQueue(label: "app.penelope.demo-camera", qos: .userInitiated))
@@ -466,6 +480,7 @@
                 home.locationSharing?.outing?.location = .init(place: upload.place, measuredAt: upload.fix.measuredAt.ISO8601Format())
                 stream?.yield(.house(home))
                 return .locationUpload(.accepted(.stored))
+            case .approvals, .approval, .answerApproval: return approvals.request(operation)
             case .registerPush, .removePush: return .done
             case .locationReads:
                 let ages: [(String, TimeInterval)] = [(Self.soraActor, 1_680), (Self.yukiActor, 93_600),

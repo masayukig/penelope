@@ -9,7 +9,15 @@ struct ScreenView: View {
         let sinks = model.sinks
 
         VStack(spacing: 0) {
-            navigation(props, sinks)
+            ZStack {
+                navigation(props, sinks)
+                    .disabled(props.approvals != nil)
+                    .allowsHitTesting(props.approvals == nil)
+                    .accessibilityHidden(props.approvals != nil)
+                if let desk = props.approvals {
+                    ApprovalView(props: desk, header: sinks.approvalHeader, list: sinks.approvalList, detail: sinks.approvalDetail)
+                }
+            }
             if let account = props.account, !props.showingSettings {
                 AccountBarView(props: account, send: sinks.account)
             }
@@ -39,16 +47,19 @@ struct ScreenView: View {
                         get: { model.props.talk != nil || model.props.dmList != nil },
                         set: { if !$0 { sinks.talkHeader(.conversationClosed) } })
                 ) {
-                    if let list = model.props.dmList {
-                        DMListView(props: list, header: sinks.dmListHeader, rows: sinks.dmListRows)
-                    } else if let talk = model.props.talk {
-                        TalkView(props: talk, header: sinks.talkHeader, residence: sinks.residence,
-                            companion: sinks.talkCompanion, timeline: sinks.talkTimeline,
-                            footer: sinks.talkFooter, composer: sinks.talkComposer, composerInput: sinks.talkComposerInput,
-                            roster: sinks.talkRoster, image: sinks.talkImage, reactions: sinks.talkReactions,
-                            profile: model.props.profile, profileEvents: sinks.profile, profileStatusEvents: sinks.profileStatus,
-                            profileCamera: camera(inProfile: true))
-                            .id(talk.id)
+                    VStack(spacing: 0) {
+                        approvalNotice(model.props, sinks)
+                        if let list = model.props.dmList {
+                            DMListView(props: list, header: sinks.dmListHeader, rows: sinks.dmListRows)
+                        } else if let talk = model.props.talk {
+                            TalkView(props: talk, header: sinks.talkHeader, residence: sinks.residence,
+                                companion: sinks.talkCompanion, timeline: sinks.talkTimeline,
+                                footer: sinks.talkFooter, composer: sinks.talkComposer, composerInput: sinks.talkComposerInput,
+                                roster: sinks.talkRoster, image: sinks.talkImage, reactions: sinks.talkReactions,
+                                profile: model.props.profile, profileEvents: sinks.profile, profileStatusEvents: sinks.profileStatus,
+                                profileCamera: camera(inProfile: true))
+                                .id(talk.id)
+                        }
                     }
                 }
                 .navigationDestination(
@@ -61,6 +72,15 @@ struct ScreenView: View {
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar(.visible, for: .navigationBar)
                 }
+        }
+    }
+
+    @ViewBuilder
+    private func approvalNotice(_ props: RootProps, _ sinks: ScreenSinks) -> some View {
+        if let banner = props.approvalBanner {
+            ApprovalBannerView(props: banner, send: sinks.approvalBanner)
+        } else if let retry = props.approvalRetry {
+            TalkButton(action: retry, send: sinks.approvalBanner)
         }
     }
 
@@ -83,8 +103,11 @@ struct ScreenView: View {
         case .login(let login):
             LoginView(props: login, header: sinks.loginHeader, send: sinks.loginForm)
         case .floor(let floor):
-            FloorView(props: floor, header: sinks.floorHeader, rooms: sinks.floorRooms, away: sinks.floorAway, dock: sinks.floorDock)
-                .navigationTitle("間取り")
+            VStack(spacing: 0) {
+                approvalNotice(props, sinks)
+                FloorView(props: floor, header: sinks.floorHeader, rooms: sinks.floorRooms, away: sinks.floorAway, dock: sinks.floorDock)
+            }
+            .navigationTitle("間取り")
         }
     }
 }

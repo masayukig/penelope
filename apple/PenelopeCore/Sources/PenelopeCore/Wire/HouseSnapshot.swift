@@ -118,6 +118,12 @@ public struct HouseSnapshot: Decodable, Equatable, Sendable {
     static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(String.self)
+            let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let date = try? fractional.parse(value) { return date }
+            return try Date.ISO8601FormatStyle().parse(value)
+        }
         return decoder
     }
 }
@@ -125,6 +131,7 @@ public struct HouseSnapshot: Decodable, Equatable, Sendable {
 public enum HouseStreamMessage: Equatable, Sendable {
     case ready(connection: String, house: HouseSnapshot)
     case house(HouseSnapshot)
+    case approvals
     case conversation(HouseConversationEvent)
     case reaction(HouseReactionUpdate)
     case camera(HouseCamera)
@@ -145,6 +152,8 @@ public enum HouseStreamMessage: Equatable, Sendable {
             message = .ready(connection: ready.connection, house: ready.house)
         case "house":
             message = (try? HouseSnapshot.decode(data)).map(Self.house)
+        case "approvals":
+            message = .approvals
         case "camera":
             message = (try? HouseCamera.decode(data)).map(Self.camera)
         case "reaction":

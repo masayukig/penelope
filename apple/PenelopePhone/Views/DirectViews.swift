@@ -14,7 +14,11 @@ struct AccountBarView: View {
                         .frame(minHeight: 44)
                 }
                 .frame(maxWidth: .infinity)
-                if let approvals = props.approvals { entry(approvals, icon: "checklist") }
+                if let approvals = props.approvals {
+                    ApprovalEntryView(props: approvals, send: send)
+                        .foregroundStyle(approvals.selected ? Palette.text : Palette.textSecondary)
+                        .accessibilityAddTraits(approvals.selected ? .isSelected : [])
+                }
                 if let direct = props.direct {
                     entry(direct, icon: "lock")
                         .foregroundStyle(props.viewingDM ? Palette.text : Palette.textSecondary)

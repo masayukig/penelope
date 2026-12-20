@@ -1,6 +1,19 @@
 import PenelopeCore
 
 @MainActor
+final class ApprovalComponent: Component {
+    let banner = Component(name: "approvals.banner")
+    let header = Component(name: "approvals.header")
+    let list = Component(name: "approvals.list")
+    let detail = Component(name: "approvals.detail")
+
+    init() {
+        super.init(name: "approvals")
+        [banner, header, list, detail].forEach(adopt)
+    }
+}
+
+@MainActor
 final class ProfileComponent: Component {
     let status = Component(name: "profile.status")
 
