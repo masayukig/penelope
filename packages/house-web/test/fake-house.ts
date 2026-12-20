@@ -55,7 +55,7 @@ export function directSpeech(agent: typeof IVY | typeof FERN, text: string, acto
 export const LIVING = { id: "living", name: "Living" };
 export const BATH = { id: "bath", name: "Bath" };
 
-type Kind = "house" | "history" | "read" | "view" | "enter" | "say" | "logout" | "companion";
+type Kind = "house" | "history" | "read" | "view" | "enter" | "say" | "logout" | "companion" | "pause";
 
 export class FakeHouse {
   /** The floor: Lee and Ivy in the living room, Fern in the bath, which holds one. */
@@ -216,7 +216,7 @@ export class FakeHouse {
     const outing = /^\/api\/outing\/(history|say|read)$/.exec(url.pathname);
     const kind: Kind | undefined =
       url.pathname === "/api/house" ? "house" : url.pathname === "/auth/logout" ? "logout" :
-      url.pathname === "/api/stream/view" ? "view" :
+      url.pathname === "/api/stream/view" ? "view" : url.pathname.endsWith("/pause") ? "pause" :
       /^\/api\/outing\/companions\/[^/]+$/.test(url.pathname) ? "companion" : ((outing?.[1] ?? (room ?? dm)?.[2]) as Kind | undefined);
     if (kind !== undefined && (this.failures[kind] ?? 0) > 0) {
       this.failures[kind]! -= 1;
@@ -258,6 +258,7 @@ export class FakeHouse {
       return new Response(null, { status: 204 });
     }
     if (method !== "GET") this.writes.push(`${method} ${url.pathname}`);
+    if (/^\/api\/agents\/[^/]+\/pause$/.test(url.pathname)) return json({ expires_at: new Date(Date.now() + 30_000).toISOString() }, 202);
     if (url.pathname === "/api/house") return json(this.house);
     if (url.pathname === "/api/app/devices" && method === "GET") return json({ devices: this.devices });
     if (url.pathname.startsWith("/api/app/devices/") && method === "DELETE") {
@@ -299,7 +300,7 @@ export class FakeHouse {
     }
     if (dm?.[2] === "say") {
       const availability = this.house.direct.find(({ agent_id }) => agent_id === dm[1]);
-      if (availability?.send === "in-room") return json({ error: "agent-in-room" }, 409);
+      if (availability?.paused) return json({ error: "agent-paused" }, 409);
       if (availability?.send !== "ready") return json({ error: "deployment-unsupported" }, 409);
       const agent = dm[1] === IVY.id ? IVY : FERN;
       const message = JSON.parse(String(init?.body)) as HouseMessage;

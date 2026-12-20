@@ -10,10 +10,11 @@ import { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { EXPRESSIONS, type HouseAgentStatus, type HouseConversationDelivery, type HouseConversationSyncResult, type HouseDirectMessage, type HouseOutingDelivery, type HouseReply, type HouseReplyResult, type HouseSync } from "@penelope/contract";
+import { EXPRESSIONS, type HouseAgentStatus, type HouseConversationDelivery, type HouseConversationSyncResult, type HouseDirectMessage, type HouseDirectMessageResult, type HouseOutingDelivery, type HouseReply, type HouseReplyResult, type HouseSync } from "@penelope/contract";
 import { parseConfig, startHouse } from "@penelope/house";
 
 import { approvalRelay, approvalScenes, type ApprovalScene } from "./approvals.ts";
+import { seedDms } from "./dm.ts";
 import { locationScenes } from "./location.ts";
 import { stockScenes } from "./stock.ts";
 
@@ -39,7 +40,7 @@ export const AGENTS = [
   { id: "myao", name: "ミャオ" },
   { id: "sayaka", name: "さやか" },
 ] as const;
-export type AgentId = (typeof AGENTS)[number]["id"];
+export type AgentId = (typeof AGENTS)[number]["id"] | "sora";
 
 export const PEOPLE = [
   { login: "lee", name: "Lee", id: 42 },
@@ -57,7 +58,7 @@ export type FakeAgent = {
   leave: () => Promise<void>;
   say: (room: string, text: string, to?: string[]) => Promise<void>;
   reply: (speech: HouseReply) => Promise<void>;
-  dm: (speech: HouseDirectMessage) => Promise<void>;
+  dm: (speech: HouseDirectMessage) => Promise<HouseDirectMessageResult>;
   ask: (scene: ApprovalScene) => Promise<void>;
 };
 
@@ -69,6 +70,7 @@ export type FakeHouse = {
   /** Moves the house's clock on, and has the connected agents send their status again. */
   advance: (ms: number) => Promise<void>;
   now: () => number;
+  seedDms?: () => Promise<void>;
   seedLocation?: () => Promise<void>;
   joinOuting: (agent: AgentId) => Promise<void>;
   /** Drops every connection of the browsers and takes no new one, as a network that went away, until `mend`. */
@@ -90,6 +92,10 @@ export type FakeHouseOptions = {
   port?: number;
   /** How far behind the real time the house's clock starts, so that a made-up evening can be played up to now. */
   behindMs?: number;
+  withDmScenes?: boolean;
+  /** The screenshot script drives syncs itself to capture requests before they take effect. */
+  manualSync?: boolean;
+  onPause?: (agent: AgentId) => void;
   withLocationScenes?: boolean;
   withStockScenes?: boolean;
   publicUrl?: string;
@@ -100,7 +106,7 @@ export type FakeHouseOptions = {
   onOutingDelivery?: (agent: AgentId, delivery: HouseOutingDelivery, house: FakeHouse) => void;
 };
 
-export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationScenes, withStockScenes, publicUrl, pageTail, onDelivery, onOutingDelivery }: FakeHouseOptions): Promise<FakeHouse> {
+export async function startFakeHouse({ webDir, port, behindMs = 0, withDmScenes, manualSync, onPause, withLocationScenes, withStockScenes, publicUrl, pageTail, onDelivery, onOutingDelivery }: FakeHouseOptions): Promise<FakeHouse> {
   const frontPort = port ?? (await freePort());
   const origin = `http://127.0.0.1:${frontPort}`;
   const assetOrigin = publicUrl ? new URL(publicUrl).origin : origin;
@@ -111,6 +117,7 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
   // The house reads the OAuth App's secret from a file. Nothing asks GitHub with it here.
   const scratch = mkdtempSync(path.join(tmpdir(), "penelope-house-web-"));
   writeFileSync(path.join(scratch, "client-secret"), "unused");
+  const agents = withDmScenes ? [...AGENTS, { id: "sora", name: "そら" }] : AGENTS;
   const config = parseConfig({
     name: "Example house",
     database: ":memory:",
@@ -121,12 +128,12 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
       relay: { url: "https://relay.example.com", token_file: path.join(scratch, "client-secret") },
       servers: [{ id: "calendar", tools: [{ name: "create" }] }, { id: "mail", tools: [{ name: "trash" }] }],
     },
-    agents: AGENTS.map(({ id, name }) => ({
+    agents: agents.map(({ id, name }) => ({
       id,
       name,
       service_account: `example/${id}`,
       owner_login: "lee",
-      avatar_urls: Object.fromEntries(EXPRESSIONS.map((expression) => [expression, `${assetOrigin}${AVATAR_PATH}${id}/icons/${expression}.webp`])),
+      ...(id === "sora" ? { avatar_url: assetOrigin + "/__dev/sky.svg" } : { avatar_urls: Object.fromEntries(EXPRESSIONS.map((expression) => [expression, `${assetOrigin}${AVATAR_PATH}${id}/icons/${expression}.webp`])) }),
       personal_url: `https://${id}.example.com/`,
     })),
     people: PEOPLE.map(({ login, name }) => ({ login, name })),
@@ -199,8 +206,12 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
     }
     const pause = deliveries.find((row) => row.kind === "pause");
     if (pause) {
-      if (pause.paused) paused.add(id);
-      else paused.delete(id);
+      if (pause.paused) {
+        paused.add(id);
+        onPause?.(id);
+        payload.status.activity = "idle";
+        statuses.set(id, payload.status);
+      } else paused.delete(id);
       payload.status.paused = pause.paused;
     }
     if (ack.length > 0) await call(id, "/sync", "POST", { ...payload, ack });
@@ -218,7 +229,7 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
     return others;
   };
   const syncAll = () => Promise.all([...statuses.keys()].map((id) => sync(id).catch(() => [])));
-  const keepalive = setInterval(() => void syncAll(), 3_000);
+  const keepalive = manualSync ? undefined : setInterval(() => void syncAll(), 3_000);
 
   const scenes = withLocationScenes ? locationScenes({
     inner, now, login: (path) => login(PEOPLE[0], path),
@@ -244,10 +255,14 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
       if (method === "GET" && url.pathname.startsWith("/__dev/approvals/")) {
         const scene = approvalScenes.find((name) => url.pathname === "/__dev/approvals/" + name);
         if (!scene) return void response.writeHead(404).end();
-        await house.agent("natsumi").ask(scene);
+        await house.agent(withDmScenes ? "penelope" : "natsumi").ask(scene);
         return void response.writeHead(302, { location: "/" }).end();
       }
       if (await stock?.(url, request, response)) return;
+      if (url.pathname === "/__dev/sky.svg") {
+        return void response.writeHead(200, { "content-type": "image/svg+xml" }).end(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#afd9ed"/><circle cx="27" cy="13" r="8" fill="#fff1bd"/><path d="M0 30 14 13 35 40H0" fill="#528993"/><path d="M5 40 32 23 40 27V40" fill="#327072"/><path d="M9 19 14 13 19 19 14 17" fill="white"/></svg>');
+      }
       if (url.pathname.startsWith(AVATAR_PATH)) {
         const file = path.join(AVATARS, path.normalize(url.pathname.slice(AVATAR_PATH.length)));
         if (!file.startsWith(AVATARS + path.sep) || !existsSync(file)) return void response.writeHead(404).end();
@@ -281,6 +296,7 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
     now,
     statusOf: (id) => statuses.get(id),
     ...(scenes ? { seedLocation: scenes.seed } : {}),
+    ...(withDmScenes ? { seedDms: async () => seedDms(house, inner, publicOrigin, await (ownerCookie ??= signInOwner())) } : {}),
     joinOuting: async (id) => {
       const cookie = await (ownerCookie ??= signInOwner());
       const answer = await fetch(`${inner}/api/outing/companions/${id}`, {
@@ -306,7 +322,7 @@ export async function startFakeHouse({ webDir, port, behindMs = 0, withLocationS
         if (destination.kind !== "room" || destination.room.id !== room) throw new Error(`${id} did not reply in ${room}`);
       },
       reply: async (speech) => void (await call(id, "/reply", "POST", speech)),
-      dm: async (speech) => void (await call(id, "/dm", "POST", speech)),
+      dm: async (speech) => await (await call(id, "/dm", "POST", speech)).json() as HouseDirectMessageResult,
       ask: async (scene) => {
         const response = await call(id, "/mcp", "POST", {
           jsonrpc: "2.0", id: 1, method: "tools/call",

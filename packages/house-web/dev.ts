@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { HouseConversationDelivery, HouseOutingDelivery } from "@penelope/contract";
 
 import { buildUi } from "./build.ts";
-import { type AgentId, EVENING_BEHIND_MS, type FakeHouse, PEOPLE, playEvening, playOuting, startFakeHouse } from "./dev/house.ts";
+import { type AgentId, EVENING_BEHIND_MS, type FakeHouse, PEOPLE, playEvening, startFakeHouse } from "./dev/house.ts";
 
 const here = import.meta.dirname;
 const dist = path.join(here, "dist");
@@ -55,37 +55,39 @@ for (const dir of ["src", "public"]) {
 }
 
 const LINES: Record<AgentId, string[]> = {
+  sora: ["うん、楽しみ！"],
   penelope: ["うん、聞いているよ", "そうだね。今日は静かでいい夜だよ", "あとで日記に書いておくね"],
   natsumi: ["はい、わかりました", "それ、予定に入れておくね"],
   aki: ["ふーん、そうなんだ", "まだ少し眠い……"],
   myao: ["にゃるほどね", "それ、あたしも気になってた"],
   sayaka: ["うん、いいと思う", "あとで詳しく聞かせて"],
 };
-const GREETINGS: Record<AgentId, string> = { penelope: "おかえりなさい", natsumi: "あ、こんばんは", aki: "ん、来たんだ", myao: "わっ、びっくりした", sayaka: "おかえり" };
+const GREETINGS: Record<AgentId, string> = { sora: "やあ", penelope: "おかえりなさい", natsumi: "あ、こんばんは", aki: "ん、来たんだ", myao: "わっ、びっくりした", sayaka: "おかえり" };
 let line = 0;
-const pendingAnswers = new Map<AgentId, number>();
+let seeding = true;
+const pendingAnswers = new Map<AgentId, { count: number }>();
 
 /** An awake resident answers a person who addressed them, and greets one who came in. */
 async function answer(agent: AgentId, { event, answer_via }: HouseConversationDelivery | HouseOutingDelivery, house: FakeHouse): Promise<void> {
   const status = house.statusOf(agent);
-  if (event.actor.kind !== "person" || status?.sleep.state !== "awake") return;
+  if (seeding || event.actor.kind !== "person" || status?.sleep.state !== "awake") return;
   const words = event.kind === "enter" ? GREETINGS[agent] : event.kind === "speech" && answer_via ? LINES[agent][line++ % LINES[agent].length]! : undefined;
   if (words === undefined) return;
   const resident = house.agent(agent);
-  const pending = pendingAnswers.get(agent) ?? 0;
-  pendingAnswers.set(agent, pending + 1);
+  const pending = pendingAnswers.get(agent) ?? { count: 0 };
+  pendingAnswers.set(agent, pending);
+  pending.count++;
   try {
-    if (pending === 0) await resident.sync({ ...status, activity: "thinking" });
+    if (pending.count === 1) await resident.sync({ ...status, activity: "thinking" });
     await delay(3_000);
+    // A pause discards the entire group of pending answers, even after a quick resume.
+    if (pendingAnswers.get(agent) !== pending) return;
     if (answer_via?.tool === "dm") await resident.dm({ text: words, expression: "happy" });
     else await resident.reply({ text: words, expression: "happy", to: [event.actor.id] });
   } finally {
-    const remaining = pendingAnswers.get(agent)! - 1;
-    if (remaining === 0) {
+    if (--pending.count === 0 && pendingAnswers.get(agent) === pending) {
       pendingAnswers.delete(agent);
       await resident.sync({ ...status, activity: "idle" });
-    } else {
-      pendingAnswers.set(agent, remaining);
     }
   }
 }
@@ -95,6 +97,8 @@ const house = await startFakeHouse({
   port,
   behindMs: EVENING_BEHIND_MS,
   withLocationScenes: true,
+  withDmScenes: true,
+  onPause: (agent) => pendingAnswers.delete(agent),
   withStockScenes: true,
   publicUrl: process.env.HOUSE_WEB_DEV_PUBLIC_URL,
   pageTail: `<script>new EventSource("http://127.0.0.1:${reloadPort}/").addEventListener("reload", () => location.reload());</script>`,
@@ -102,15 +106,15 @@ const house = await startFakeHouse({
   onOutingDelivery: (...args) => void answer(...args).catch((error) => console.error(error)),
 });
 await playEvening(house, { long: true });
-await house.agent("natsumi").ask("calendar");
-await house.agent("natsumi").ask("failure");
+await house.agent("penelope").ask("calendar");
 await house.agent("aki").ask("mail");
 await house.seedLocation?.();
-await playOuting(house);
+await house.seedDms!();
+seeding = false;
 
 console.log(`\nThe house's screen over a made-up house: ${house.origin}/\n\nSign in as (the screen's own button signs in as the first):`);
 for (const person of PEOPLE) console.log(`  ${person.name.padEnd(6)} ${house.origin}/auth/github/start?as=${person.login}`);
 console.log(`\nLocation scenes: ${house.origin}/__dev/location/{known,missing,no-sender,unsupported}`);
 console.log(`Add an approval: ${house.origin}/__dev/approvals/{calendar,failure,mail,expired,conflict}`);
 console.log(`Stock scenes: ${house.origin}/__dev/stock/{ready,shortage,working,unavailable,full,no-catalog,legacy}`);
-console.log("\nThe outing starts with Penelope and Sayaka. Address a resident with @ to get a reply.\n");
+console.log("\nDM: /#/dm or /#/dm/penelope. The outing starts with Sayaka. Address a resident with @ to get a reply.\n");
