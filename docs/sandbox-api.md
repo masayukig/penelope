@@ -21,7 +21,7 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 - 同じ UID で動くエージェントを、backend と UI が見分けるための欄である。確かめはしない（sandbox の中の名乗り）。
 
 - サブエージェントは出来事を取らない。本体からサブエージェントへの頼みは runner の中で直接渡り、backend はサブエージェントの列を持たない（[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)）。`agent` が `main` でない `GET /v1/events` は `400` で断る。
-- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口は `400` で断る。取り違えを防ぐためで、守りではない。
+- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口・`GET /v1/console` は `400` で断る。取り違えを防ぐためで、守りではない。
 
 ## 口の一覧
 
@@ -41,6 +41,8 @@ sandbox の中では、`packages/sandbox-client` の `Backend` が、この表�
 | `POST /v1/job-events` | 裏の仕事の終わりを入れる |
 | `POST /v1/a2a/replies` | A2A の Task に返す |
 | `POST /v1/activity` | 途中経過 |
+| `GET /v1/console?agent=main` | コンソールの有無 |
+| `POST /v1/partials` | 書きかけ（コンソールを有効にした配置だけ） |
 | `POST /v1/turns/end` | ターンの終わり |
 | `POST /v1/memory/repairs` | 夜の移動に伴う記憶の参照の修正をコミット |
 | `POST /v1/agents` | サブエージェントの状態（起こした・閉じた） |
@@ -232,7 +234,7 @@ Next: job_start {"command":"ask-agent 'helper' '--task' 'task-123' '<answer>'"}
 
 ## 途中経過
 
-- body は `{agent, activities: [...]}`。runner が Pi の出来事を購読し、**ブロックが閉じるごとに**送る。トークンごとには送らない。
+- body は `{agent, activities: [...]}`。runner が Pi の出来事を購読し、**ブロックが閉じるごとに**送る。トークンごとには送らない。閉じていないブロックの書きかけは、別の口で送る（下の「[書きかけ](#書きかけ)」）。
 - 1 件は `kind`・`at`（RFC 3339）・`turn_id` を持つ。
 - `turn_id` は runner がターンごとに付ける UUID である。runner の 1 ターンは、Pi の 1 回の実行（入力を渡してから、Pi がそれ以上自分で続けなくなるまで）で、その間に steer と follow-up で入った出来事も含む。
 - runner が[畳む前の頼み](events.md#畳む前の頼み)を送る場合、頼みとその答えは同じ `turn_id` のターンに入る。ターンの終わりの知らせは、その答えの後に送る。
@@ -242,17 +244,52 @@ Next: job_start {"command":"ask-agent 'helper' '--task' 'task-123' '<answer>'"}
 | `kind` | ほかの欄 |
 | --- | --- |
 | `turn_start` | なし |
-| `thinking` | `text`（考えたこと） |
+| `thinking` | `text`（考えたこと）、任意の `block` |
 | `tool_call` | `call_id`・`name`・`arguments`（任意の JSON） |
 | `tool_result` | `call_id`・`is_error`・`output`（文字列） |
-| `message` | `text`（返答の区切り） |
+| `message` | `text`（返答の区切り）、任意の `block` |
 | `house_reply` | `speech_id`（家が受け取った発言の ID。空白だけでない 128 文字以下） |
 | `turn_end` | なし |
 
+- `block` は、そのブロックを書きかけで送ったときの `block` と同じ値である（下の「書きかけ」）。コンソールが無効な配置では省く。コンソールは、同じ `turn_id` と `block` の書きかけをこの中身で置き換える。
 - backend は 1 件ずつ活動の記録に残す。
 - エージェントの今の `state` とその時刻は、記録に残したそのエージェントの最後の `turn_start`（`thinking`）か `turn_end`（`waiting`）と、その `at` である。別には残さないので、backend が立ち上がり直しても同じものが引ける。どちらもまだ無いエージェントは `waiting` である。
 - サブエージェントの途中経過は、`agent` をサブエージェントの名前にして同じ形で送る。サブエージェントのターンは、サブエージェントの 1 回の実行（頼みか続きを受けてから止まるまで）である。runner が立ち上がり直して中断したサブエージェントを戻すときは、切れたターンの `turn_end` を送る。
 - 1 件でも形が違えば、要求の全体を `400` で断り、何も残さない。
+
+## コンソールを有効にした配置
+
+[コンソール](console.md)（[ADR-0137](adr/0137-talk-to-the-main-session-from-a-console-in-the-backend-container.md)）を有効にするのは、backend の `PENELOPE_CONSOLE_SOCKET` だけである。runner は自分の設定を持たず、下の `GET /v1/console` で有無を知る。有効なときだけ、runner はプロンプトの説明と書きかけの送信を行う。
+
+### コンソールの有無
+
+- `GET /v1/console?agent=main` は `200` と `{enabled}`（型は `ConsoleAvailability`）を返す。`enabled` は backend がコンソールの socket で待ち受けていれば `true`。
+- runner は起動のとき、本体の日中のセッションを開く前にこの口を呼ぶ。答えが得られるまで、1 秒から倍にして 30 秒まで間を空けて呼び直し、セッションを開かない。待っている間も、サブエージェントと裏の仕事の復旧（残ったプロセスの停止を含む）は待たずに進める。得た値は runner が止まるまで使う。backend の設定を変えるには Pod を作り直すので、動いている間に変わることは無い。
+- backend は、コンソールの socket を sandbox 向けの口より先に開く。この口が答えられる時点で、コンソールの待ち受けの成否は決まっている。socket を作れなければ backend は起動しないので、`enabled: false` は設定が無いときだけである。
+- `agent` が `main` でなければ `400`。
+
+### コンソールの出来事の説明
+
+- 本体の日中のシステムプロンプトの共通ベースに、事実として次を書く。`console` の出来事は、オーナーがこのセッションに直接打った言葉である。答えはターンの地の文としてオーナーに読まれる。`reply` と `dm` の届け先は変わらない。
+- 家の設定がある配置では、`dm` で送ると同じ答えが家の DM にも重なって届くことも書く。家の設定が無い配置では `dm` は届かないので、`dm` には触れない（[ADR-0108](adr/0108-the-house-as-the-home-of-conversation-behind-three-seams.md) の Decision 項 5（家を使わない配置を認める））。
+- 「地の文は返事として送られない」という既存の説明に、`console` の出来事への答えは例外であることを添える。日中の補強層も同じ例外にそろえる。
+- オーナーがいまつないでいるかは書かない。runner はそれを知らない。
+- サブエージェントと夜の係のプロンプトには書かない。`console` の出来事は本体にだけ届く。
+- 送信の念押しの文は、コンソールの有無によらず、列挙した出来事の口で何も送っていないことだけを伝える（[events.md の「送信を試みなかった場合の念押し」](events.md#送信を試みなかった場合の念押し)）。
+
+### 書きかけ
+
+- `POST /v1/partials` の body は `{agent, parts: [...]}`（型は `PartialsRequest`）。runner が Pi の `message_update` の `thinking_delta` と `text_delta` をブロックごとに積み、250 ms ごとに、その間に足された分をまとめて送る。足されたものが無ければ送らない。本体とサブエージェントのどちらも送る。オーナーがつないでいなくても送る。
+- runner は、エージェントごとに、前の要求の応答を受けてから次の要求を送る。同じエージェントの要求を並べて送らない。そのターンの `turn_start` の途中経過の送信が終わる前は、そのターンの書きかけを送らない。backend は `turn_start` を受けていないターンの書きかけを捨てるためである。
+- 1 件は `{turn_id, block, n, kind, text}`。`kind` は `thinking` か `message`。`text` は足された文字列で、空にはしない。
+- `block` は、そのターンの中で runner がブロックに付ける 0 からの番号である。思考・地の文・ツールの呼び出しのブロックを、`*_start` を受けた順に数える。ターンの中の複数の応答と、steer と follow-up の後の応答も、同じ番号の列で続ける。
+- `n` は、そのブロックの中で runner が書きかけに付ける 0 からの連番である。送れなかった書きかけの番号も飛ばしたまま進める。受け手は、連番が 0 から続いていないブロックを欠けたものとして扱う（[console.md の「書きかけ」](console.md#書きかけ)）。
+- ツールの呼び出しの引数（`toolcall_delta`）は送らない。閉じたときに `tool_call` の途中経過で送る。
+- ブロックが閉じたら（`thinking_end`・`text_end`）、runner はそのブロックのまだ送っていない分を捨て、`block` を付けた `thinking` か `message` の途中経過を送る。中身が空白だけで途中経過を送らないブロックの書きかけは、ターンの終わりで消える。
+- 送れなかった書きかけは送り直さない。閉じたブロックは途中経過で届く。途中経過の送信も失敗すれば、そのブロックはどこにも残らない（「途中経過」）。
+- backend は書きかけを保存せず、決めた範囲と上限の内でだけ持って、つないでいるコンソールに配る。連番が欠けたか上限を超えたブロックは捨て、そのことをコンソールに知らせる（[console.md の「書きかけ」](console.md#書きかけ)）。コンソールを有効にしていない backend は、受けて捨てる。
+- `agent` と `parts` の形が違えば、要求の全体を `400` で断る。受けたら `204`。本体が[止まっている](backend.md#停止)間も `204` で受けて捨てる。
+- backend への要求は Sentinel を通るので、生成の間は Sentinel の記録が、生成しているエージェント 1 人につき 1 秒に最大 4 行増える（[sentinel-config.md の「記録」](sentinel-config.md#記録)）。
 
 ## ターンの終わり
 
@@ -482,4 +519,4 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## 状態コード
 
-成功で body の無いもの（ack・途中経過・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
+成功で body の無いもの（ack・途中経過・書きかけ・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
