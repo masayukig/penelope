@@ -24,6 +24,7 @@ export type Config = {
   memoryDir: string;
   intakeSocket: string;
   sandboxSocket: string;
+  consoleSocket: string | undefined;
   listen: { host: string; port: number };
   metricsListen: { host: string; port: number } | undefined;
   publicUrl: string | undefined;
@@ -188,6 +189,15 @@ export function loadConfig(env: Env, readFile: (file: string) => string): Config
     throw new ConfigError("PENELOPE_AVATAR must be the name of a directory: lower-case letters, digits, ., _ and -");
   }
   const avatarsDir = get("PENELOPE_AVATARS_DIR");
+  const intakeSocket = get("PENELOPE_INTAKE_SOCKET") ?? "/run/penelope/intake/backend.sock";
+  const sandboxSocket = get("PENELOPE_SANDBOX_SOCKET") ?? "/run/penelope/sandbox/backend.sock";
+  const consoleSocket = get("PENELOPE_CONSOLE_SOCKET");
+  if (consoleSocket) {
+    const dir = path.dirname(path.resolve(consoleSocket));
+    if (!path.isAbsolute(consoleSocket) || [intakeSocket, sandboxSocket].some(socket => path.dirname(path.resolve(socket)) === dir)) {
+      throw new ConfigError("PENELOPE_CONSOLE_SOCKET needs an absolute path in its own directory");
+    }
+  }
   const databasePath = get("PENELOPE_DATABASE") ?? "/var/lib/penelope/backend.sqlite";
   const metricsListen = get("PENELOPE_METRICS_LISTEN");
   const ownerEmail = get("PENELOPE_MEMORY_OWNER_EMAIL");
@@ -199,8 +209,9 @@ export function loadConfig(env: Env, readFile: (file: string) => string): Config
     assetsDir: get("PENELOPE_ASSETS_DIR") ?? path.join(path.dirname(databasePath), "assets"),
     sourcesDir: get("PENELOPE_SOURCES_DIR") ?? "/sources",
     memoryDir: get("PENELOPE_MEMORY_DIR") ?? "/memory",
-    intakeSocket: get("PENELOPE_INTAKE_SOCKET") ?? "/run/penelope/intake/backend.sock",
-    sandboxSocket: get("PENELOPE_SANDBOX_SOCKET") ?? "/run/penelope/sandbox/backend.sock",
+    intakeSocket,
+    sandboxSocket,
+    consoleSocket,
     listen: listenOf(get("PENELOPE_LISTEN") ?? "0.0.0.0:8080", "PENELOPE_LISTEN"),
     metricsListen: metricsListen === undefined ? undefined : listenOf(metricsListen, "PENELOPE_METRICS_LISTEN"),
     publicUrl,
@@ -223,7 +234,7 @@ export function loadConfig(env: Env, readFile: (file: string) => string): Config
         .split(",")
         .map((name) => name.trim())
         .filter((name) => name !== ""),
-      "control",
+      "control", "console",
     ]),
     gitAuthor: {
       name: get("PENELOPE_GIT_AUTHOR_NAME") ?? "penelope-backend",

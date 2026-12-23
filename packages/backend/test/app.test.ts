@@ -160,6 +160,7 @@ describe("the backend that cannot listen", () => {
   for (const [which, name] of [
     ["PENELOPE_INTAKE_SOCKET", "intake"],
     ["PENELOPE_SANDBOX_SOCKET", "sandbox"],
+    ["PENELOPE_CONSOLE_SOCKET", "console"],
   ] as const) {
     it(`does not start without its ${name} socket`, async (t) => {
       const dir = tempDir(t);
@@ -172,7 +173,7 @@ describe("the backend that cannot listen", () => {
         PENELOPE_SANDBOX_SOCKET: path.join(dir, "sandbox.sock"),
         PENELOPE_LISTEN: "127.0.0.1:0",
         // A Unix socket's path is at most about 100 bytes; this one cannot be listened on.
-        [which]: path.join(dir, `${"s".repeat(120)}.sock`),
+        [which]: path.join(dir, name, `${"s".repeat(120)}.sock`),
       };
       const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
       const child = spawn(process.execPath, [main, "serve"], { env, stdio: "ignore" });
