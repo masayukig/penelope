@@ -21,10 +21,11 @@ public struct RootProps: Equatable, Sendable {
     }
 
     public var screen: Screen
-    public var account: AccountBarProps?
+    public var tabs: TabBarProps?
     public var dmList: DMListProps?
-    public var talk: TalkProps?
-    public var profile: ResidentProfileProps?
+    public var talks: [AppTab: TalkProps]
+    public var talk: TalkProps? { tabs.flatMap { talks[$0.selected] } }
+    public var profileSheet: ResidentProfileProps?
     indirect enum ApprovalOverlay: Equatable, Sendable {
         case closed(ApprovalBannerProps?, ActionProps?)
         case open(ApprovalProps)
@@ -146,7 +147,7 @@ public enum AppProps {
     public static func root(_ state: AppState, calendar: Calendar, now: Date? = nil,
         monotonicNow: TimeInterval = 0) -> RootProps {
         let screen: RootProps.Screen
-        var conversation: TalkProps?
+        var talks: [AppTab: TalkProps] = [:]
         switch state.session {
         case .loading:
             screen = .loading
@@ -163,11 +164,11 @@ public enum AppProps {
                     settings: ActionProps(label: "設定", event: .settingsOpened, enabled: !busy)))
         case .connected, .removing:
             screen = .floor(floor(state, calendar: calendar, now: now))
-            conversation = state.navigation.selected.flatMap { talk($0, state: state, calendar: calendar, now: now) }
+            talks = state.navigation.retained.compactMapValues { talk($0, state: state, calendar: calendar, now: now) }
         }
         return RootProps(
-            screen: screen, account: accountBar(state, calendar: calendar, now: now), dmList: dmList(state),
-            talk: conversation, profile: profile(state, calendar: calendar, now: now),
+            screen: screen, tabs: tabBar(state, calendar: calendar, now: now), dmList: dmList(state),
+            talks: talks, profileSheet: profile(state, calendar: calendar, now: now),
             approvalOverlay: approvalOverlay(state, calendar: calendar, now: now, monotonicNow: monotonicNow),
             cameraOverlay: camera(state, at: monotonicNow).map(RootProps.CameraOverlay.open) ?? .closed,
             showingSettings: state.navigation.showingSettings, settings: settings(state), alert: alert(state))
@@ -326,9 +327,14 @@ public enum AppProps {
         return pages
     }
 
+    static func badgeText(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count > 99 ? "99+" : String(count)
+    }
+
     static func badge(_ count: Int?) -> BadgeProps? {
-        guard let count, count > 0 else { return nil }
-        return BadgeProps(text: count > 99 ? "99+" : String(count), accessibilityLabel: "未読 \(count) 件")
+        guard let count, let text = badgeText(count) else { return nil }
+        return BadgeProps(text: text, accessibilityLabel: "未読 \(count) 件")
     }
 
     static func timestamp(_ value: String) -> Date? {

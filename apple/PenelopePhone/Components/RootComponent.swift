@@ -11,7 +11,7 @@ final class RootComponent: Component {
     private let script: [AppEvent]
     private var readyScript: [AppEvent]
     private let floor = FloorComponent()
-    private let account = Component(name: "account")
+    private let tabs = Component(name: "tabs")
     private let dmList = DMListComponent()
     private let talk = TalkComponent()
     private let approvals = ApprovalComponent()
@@ -50,14 +50,13 @@ final class RootComponent: Component {
         model = ScreenModel(props: AppProps.root(initial, calendar: .autoupdatingCurrent),
             cameraSession: world.cameraSession, cameraViewfinder: world.cameraViewfinder)
         super.init(name: "root")
-        [floor, account, dmList, talk, profile, approvals, camera, login, settings, alert].forEach(adopt)
+        [floor, tabs, dmList, talk, profile, approvals, camera, login, settings, alert].forEach(adopt)
         model.sinks = ScreenSinks(
             floorHeader: floor.header.sink,
             floorRooms: floor.rooms.sink,
             floorAway: floor.away.sink,
             floorDock: floor.dock.sink,
-            account: account.sink,
-            dmListHeader: dmList.header.sink,
+            tabs: tabs.sink,
             dmListRows: dmList.rows.sink,
             residence: talk.residence.sink,
             talkHeader: talk.header.sink,
@@ -154,7 +153,7 @@ final class RootComponent: Component {
         let props = AppProps.root(state, calendar: calendar, now: now, monotonicNow: monotonicNow)
         if props != model.props { model.props = props }
         #if DEBUG
-            (world as? DemoWorld)?.approvals.followProfile(props.profile?.approval, send: profile.sink)
+            (world as? DemoWorld)?.approvals.followProfile(props.profileSheet?.approval, send: profile.sink)
         #endif
         refreshClock([AppProps.nextPersonStatusRefresh(state, after: now, calendar: calendar),
             AppProps.nextSleepRefresh(state, after: now),

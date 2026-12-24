@@ -81,6 +81,15 @@ struct OutingTests {
         #expect(props(returned).talk?.title == "居間")
     }
 
+    @Test func aColdOutingNotificationOpensItsHistoryEvenIfTheFirstSnapshotShowsARoom() throws {
+        let opening = AppMediator.reduce(AppState(), .houseLoaded(origin, hasCredential: true)).0
+        let destination = HousePushDestination(scope: .init(origin: origin, recipientID: "me"), conversation: .outing)
+        let waiting = AppMediator.reduce(opening, .pushInspected(destination, .tap)).0
+        let home = try snapshot(open: false, atHome: true)
+        let loaded = AppMediator.reduce(waiting, .streamMessage(1, .ready(connection: "phone", house: home))).0
+        #expect(props(loaded).talk?.title == "外出先")
+    }
+
     @Test func anOutingNotificationCanOpenClosedHistoryAfterReturningHome() throws {
         let home = try ready(snapshot(open: false, atHome: true))
         let destination = HousePushDestination(scope: .init(origin: origin, recipientID: "me"), conversation: .outing)
@@ -92,12 +101,12 @@ struct OutingTests {
     @Test func aRefusedCompanionRequestExplainsThatTheDeploymentDoesNotSupportOutings() throws {
         let available = try ready(snapshot(open: false))
         let profile = AppMediator.reduce(available, .profileOpened(sky)).0
-        let action = try #require(props(profile).profile?.companion?.action)
+        let action = try #require(props(profile).profileSheet?.companion?.action)
         let (pending, effects) = AppMediator.reduce(profile, action.event)
         let request = HouseRequest.companion("sky", together: true)
         #expect(effects.contains(.houseRequest(origin, generation: 1, request)))
         let refused = AppMediator.reduce(pending, .requestFinished(1, request, .failed(status: 409, reason: "deployment-unsupported"))).0
-        #expect(props(refused).profile?.companion?.note?.contains("対応していません") == true)
+        #expect(props(refused).profileSheet?.companion?.note?.contains("対応していません") == true)
     }
 
     @Test func theHouseConfirmingCompanionshipClearsAnEarlierTimeoutNotice() throws {
@@ -107,7 +116,7 @@ struct OutingTests {
         let request = HouseRequest.companion("sky", together: true)
         let timedOut = AppMediator.reduce(pending, .requestFinished(1, request, .failed(status: nil, reason: nil))).0
         let confirmed = AppMediator.reduce(timedOut, .streamMessage(1, .house(try snapshot()))).0
-        #expect(props(confirmed).profile?.companion?.note == nil)
+        #expect(props(confirmed).profileSheet?.companion?.note == nil)
     }
 
     @Test func onlyCompanionsStillAwayAreNamedWhenReturningToAFullRoom() throws {

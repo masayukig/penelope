@@ -135,6 +135,12 @@
                 if scene == .dmStale { home.direct[3].connected = false }
                 setOwnPersonStatus(.init(sleep: nil, note: nil))
             }
+            if scene == .approvalChat {
+                home.you.avatarUrl = "https://images.example.com/happy.png"
+                home.rooms[0].occupants[0].avatarUrl = home.you.avatarUrl
+                setOwnPersonStatus(.init(sleep: nil, note: .init(text: "お茶をいれています", writtenAt: Date.now.ISO8601Format())))
+                home.locationSharing = Self.emptyLocationSharing()
+            }
             if scene == .camera { setUpCameraScene() }
             if scene.rawValue.hasPrefix("location-") { setUpLocationScene() }
             if scene.rawValue.hasPrefix("outing-") { setUpOutingScene() }
@@ -190,7 +196,7 @@
             case .recipients: [.conversationOpened(living), .toggleRecipient(living, "sora")]
             case .undelivered: [.conversationOpened(living), .toggleRecipient(living, "yuki"),
                 .messageChanged(living, "写真、よかったらあとで見てね。"), .sendMessage(living)]
-            case .dmList, .approvalDM: [.dmListOpened]
+            case .dmList, .approvalDM: [.tabSelected(.dm)]
             case .dmRoom: [.conversationOpened(living), .conversationOpened(.dm("sora"))]
             case .dmLeave: [.conversationOpened(.dm("sora")), .residenceRequested("sora", .leave)]
             case .dmJoin: [.conversationOpened(.dm("mugi")), .residenceRequested("mugi", .join)]
@@ -206,11 +212,11 @@
             case .offline: [.conversationOpened(living)]
             case .locationOn, .locationOff, .locationMoved: [.settingsOpened]
             case .locationPermission: [.settingsOpened, .locationSharingChanged(true)]
-            case .locationPlace, .locationMissing, .locationNoSender, .locationInRoom, .locationSimulator: [.ownProfileOpened]
-            case .personStatusProfile: [.ownProfileOpened, .personStatusSleepOpened, .personStatusWakePlanChanged(true)]
-            case .personStatusAsleep: [.ownProfileOpened]
-            case .personStatusWakePlan: [.ownProfileOpened, .personStatusWakePlanOpened]
-            case .personStatusNote: [.ownProfileOpened, .personStatusNoteOpened]
+            case .locationPlace, .locationMissing, .locationNoSender, .locationInRoom, .locationSimulator: [.tabSelected(.me)]
+            case .personStatusProfile: [.tabSelected(.me), .personStatusSleepOpened, .personStatusWakePlanChanged(true)]
+            case .personStatusAsleep: [.tabSelected(.me)]
+            case .personStatusWakePlan: [.tabSelected(.me), .personStatusWakePlanOpened]
+            case .personStatusNote: [.tabSelected(.me), .personStatusNoteOpened]
             case .outingChat, .outingClosed: [.conversationOpened(.outing)]
             case .outingDirect: [.conversationOpened(.dm("nagi"))]
             case .outingOffer, .outingOwnerInRoom:
