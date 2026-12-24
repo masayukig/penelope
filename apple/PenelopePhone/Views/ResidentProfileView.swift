@@ -2,15 +2,28 @@ import PenelopeCore
 import SwiftUI
 
 extension View {
-    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink, statusEvents: EventSink, camera: CameraPresentation) -> some View {
+    fileprivate func profileAlert(_ confirmation: AlertProps?, send: EventSink) -> some View {
+        alert(confirmation?.title ?? "", isPresented: .constant(confirmation != nil),
+            presenting: confirmation) { confirmation in
+            if let confirm = confirmation.confirm {
+                Button(confirm.label) { send(confirm.event) }
+            }
+            Button(confirmation.dismiss.label, role: .cancel) { send(confirmation.dismiss.event) }
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
+    }
+
+    func residentProfileSheet(_ props: ResidentProfileProps?, send: EventSink, statusEvents: EventSink,
+        ownerEvents: EventSink, camera: CameraPresentation) -> some View {
         sheet(isPresented: Binding(get: { props != nil }, set: {
             if !$0, let props { send(props.close.event) }
         })) {
             if let props {
-                ResidentProfileView(props: props, send: send, statusEvents: statusEvents)
+                ResidentProfileView(props: props, send: send, statusEvents: statusEvents, ownerEvents: ownerEvents)
                     .houseCamera(camera)
                     .presentationDetents(props.whereabouts == nil && props.companion == nil && props.outfit == nil
-                        && props.personStatus?.editor == nil ? [.medium, .large] : [.large])
+                        && props.direct == nil && props.personStatus?.editor == nil ? [.medium, .large] : [.large])
                     .presentationDragIndicator(.visible)
             }
         }
@@ -65,12 +78,16 @@ private struct ResidentProfileView: View {
     let props: ResidentProfileProps
     let send: EventSink
     let statusEvents: EventSink
+    let ownerEvents: EventSink
     @ScaledMetric(relativeTo: .title) private var avatarSize = 80.0
+
+    // Only VoiceOver's reading position belongs to the view. The mediator owns the confirmation.
+    @AccessibilityFocusState(for: .voiceOver) private var sleepFocus: SleepConfirmation.Focus?
 
     var body: some View {
         let ownDetails = props.whereabouts != nil || props.personStatus?.editor != nil
-        let detailed = ownDetails || props.companion != nil
-        let background = ownDetails ? Palette.background : Palette.surface
+        let detailed = ownDetails || props.direct != nil || props.companion != nil
+        let background = ownDetails || props.direct != nil ? Palette.background : Palette.surface
         ScrollView {
             VStack(alignment: detailed ? .leading : .center, spacing: 8) {
                 AvatarView(initial: props.initial, media: props.avatar, size: avatarSize, send: send)
@@ -130,6 +147,16 @@ private struct ResidentProfileView: View {
                     .background(Palette.neutral, in: .rect(cornerRadius: 12))
                 }
                 if props.outfit == nil, let camera = props.camera { TalkButton(action: camera, send: send) }
+                if let sleep = props.sleep {
+                    HStack {
+                        TalkButton(action: sleep.action, send: ownerEvents)
+                            .accessibilityFocused($sleepFocus, equals: .action)
+                        if sleep.busy { ProgressView().accessibilityHidden(true) }
+                    }
+                    if let message = sleep.message {
+                        Text(message).font(.subheadline).foregroundStyle(Palette.textSecondary)
+                    }
+                }
                 if let wake = props.wake {
                     VStack(alignment: detailed ? .leading : .center, spacing: 4) {
                         HStack {
@@ -141,9 +168,16 @@ private struct ResidentProfileView: View {
                         }
                     }
                 }
+                if let adjustment = props.sleepAdjustment {
+                    Text(adjustment).font(.subheadline).foregroundStyle(Palette.textSecondary)
+                }
                 if let approval = props.approval { TalkButton(action: approval, send: send) }
                 if let location = props.location {
                     Text(location).font(.subheadline).foregroundStyle(Palette.textSecondary)
+                }
+                if let move = props.move {
+                    MoveControlView(props: move, send: ownerEvents)
+                        .profileAlert(move.confirmation, send: ownerEvents)
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { actions }.fixedSize(horizontal: true, vertical: false)
@@ -183,15 +217,17 @@ private struct ResidentProfileView: View {
         }
         .foregroundStyle(Palette.text)
         .background(background.ignoresSafeArea())
-        .alert(props.wake?.confirmation?.title ?? "", isPresented: .constant(props.wake?.confirmation != nil),
-            presenting: props.wake?.confirmation) { confirmation in
-            if let confirm = confirmation.confirm {
-                Button(confirm.label) { send(confirm.event) }
+        .accessibilityHidden(props.sleep?.confirmation != nil)
+        .overlay {
+            if let form = props.sleep?.confirmation {
+                SleepConfirmation(form: form, send: ownerEvents, focus: $sleepFocus)
             }
-            Button(confirmation.dismiss.label, role: .cancel) { send(confirmation.dismiss.event) }
-        } message: { confirmation in
-            Text(confirmation.message)
         }
+        .onChange(of: props.sleep?.confirmation != nil, initial: true) { wasPresented, presented in
+            if presented { sleepFocus = .heading }
+            else if wasPresented { sleepFocus = .action }
+        }
+        .profileAlert(props.wake?.confirmation, send: send)
     }
 
     @ViewBuilder private var actions: some View {
