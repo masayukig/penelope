@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 
-import type { IntakeEvent, ReceiverStatus } from "@penelope/contract";
+import type { IntakeEvent, OwnerSleepRequest, ReceiverStatus } from "@penelope/contract";
 
 import { isObject } from "./plugin.ts";
 
@@ -110,10 +110,15 @@ export async function writeHeartbeatNote(socketPath: string, timeoutMs: number, 
   return (await pluginRequest(socketPath, timeoutMs, path, body === undefined ? "DELETE" : "PUT", 204, body)) !== undefined;
 }
 
-export type OwnerPauseResult = "done" | "refused" | "retry";
+export type OwnerControlResult = "done" | "refused" | "retry";
 
-export async function requestOwnerPause(socketPath: string, timeoutMs: number, body: { paused: boolean }): Promise<OwnerPauseResult> {
+export async function requestOwnerPause(socketPath: string, timeoutMs: number, body: { paused: boolean }): Promise<OwnerControlResult> {
   const response = await pluginRequest(socketPath, timeoutMs, "/v1/pause", "PUT", [204, 409], JSON.stringify(body));
+  return response === undefined ? "retry" : response.status === 409 ? "refused" : "done";
+}
+
+export async function requestOwnerSleep(socketPath: string, timeoutMs: number, body: OwnerSleepRequest): Promise<OwnerControlResult> {
+  const response = await pluginRequest(socketPath, timeoutMs, "/v1/owner-sleep", "POST", [204, 409], JSON.stringify(body));
   return response === undefined ? "retry" : response.status === 409 ? "refused" : "done";
 }
 
