@@ -8,14 +8,34 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   ACCESS_KINDS, ACCESS_LIFETIME_MS, ACCESS_PENDING_MAX, ACCESS_RECENT, type AccessApproval, type AccessList, type AccessRequest,
-  type AccessResponse, type AccessStatus, type ConsoleApproval, isAccessResponse, isAccessSubmission, matchesSshGrant,
+  type AccessGrant, type AccessResponse, type AccessStatus, type AccessTarget, type ConsoleApproval, isAccessResponse, isAccessSubmission,
 } from "@penelope/contract/access";
 
-import { sshDetails, sshFiles } from "./access-ssh.ts";
+import { kubeAccess } from "./access-kube.ts";
+import { sshAccess } from "./access-ssh.ts";
 import { transaction } from "./db.ts";
 import { HttpError, isJsonObject } from "./http.ts";
 import type { Queue } from "./queue.ts";
-import { SourcesWriteError } from "./sources.ts";
+import { type Attachment, SourcesWriteError } from "./sources.ts";
+
+type GrantEvent = {
+  payload: Record<string, unknown>;
+  notice?: string;
+  attachments?: (seq: number, dir: string) => Attachment[];
+};
+
+export type AccessKind = {
+  checkNew?: (db: DatabaseSync) => void;
+  details: (duration: string) => Pick<ConsoleApproval, "title" | "fields">;
+  grant: (answer: AccessGrant, now: number) => GrantEvent | undefined;
+};
+
+function kindFor(target: AccessTarget): AccessKind {
+  switch (target.kind) {
+    case "ssh": return sshAccess(target.ssh);
+    case "kube": return kubeAccess(target.kube);
+  }
+}
 
 type Options = { agent: string; now: () => number; log: (line: string) => void; changed?: () => void };
 type Row = {
@@ -36,9 +56,16 @@ function approval(row: Row): ConsoleApproval {
   const { id, status, created_at, expires_at, response } = request;
   const outcome = response?.decision === "granted" ? { until: response.valid_before } :
     response?.decision === "denied" ? { reason: response.reason } : {};
+  const { title, fields } = kindFor(request).details(`${request.duration_minutes} 分`);
   return {
-    origin: "access", id, status, requested_at: created_at, expires_at, answer: "elsewhere",
-    ...sshDetails(request), ...(row.closed_at && { outcome: { at: row.closed_at, ...outcome } }),
+    origin: "access", id, status, requested_at: created_at, expires_at, answer: "elsewhere", title,
+    fields: [
+      ...fields,
+      { label: "理由", value: request.reason, claimed: true },
+      { label: "計画", value: request.plan ?? "なし", claimed: true },
+      { label: "レビュー", value: request.review === "done" ? "済み" : "未", claimed: true },
+    ],
+    ...(row.closed_at && { outcome: { at: row.closed_at, ...outcome } }),
   };
 }
 
@@ -167,9 +194,7 @@ export class AccessRequests {
     const agent = this.options.agent;
     const { agent: _, ...submission } = value;
     transaction(this.db, () => {
-      if (this.db.prepare("SELECT 1 FROM access_requests WHERE json_extract(submission, '$.ssh.public_key') = ?").get(value.ssh.public_key)) {
-        throw new HttpError(409, "key-reused");
-      }
+      kindFor(value).checkNew?.(this.db);
       const pending = this.db.prepare("SELECT count(*) AS n FROM access_requests WHERE status = 'pending'").get()!;
       if (Number(pending.n) >= ACCESS_PENDING_MAX) throw new HttpError(409, "too-many-pending");
       this.db.prepare(`INSERT INTO access_requests (id, agent, created_at, expires_at, status, submission)
@@ -196,14 +221,20 @@ export class AccessRequests {
     if (request.status !== "pending") throw new HttpError(409, "closed");
     if (this.queue.pause.paused_ms !== null) throw new HttpError(409, "paused");
     const now = this.options.now();
-    if (value.decision === "granted" && (Date.parse(value.valid_before) <= now || !matchesSshGrant(request.ssh, value.ssh, now))) {
-      throw new HttpError(400, "invalid-response");
+    let event: GrantEvent | undefined;
+    if (value.decision === "granted") {
+      event = kindFor(request).grant(value, now);
+      if (!event || Date.parse(value.valid_before) <= now) throw new HttpError(400, "invalid-response");
     }
-    return this.close(request, value.decision, seconds(now), value);
+    return this.close(request, value, seconds(now), event);
   }
 
-  private close(request: AccessRequest, status: Exclude<AccessStatus, "pending">, at: string, response?: AccessResponse): AccessRequest {
+  private close(request: AccessRequest, outcome: "withdrawn" | "expired" | AccessResponse, at: string, event?: GrantEvent): AccessRequest {
     const { id, kind } = request;
+    const status = typeof outcome === "string" ? outcome : outcome.decision;
+    const response = typeof outcome === "string" ? undefined : outcome;
+    const grant = response?.decision === "granted" ? response : undefined;
+    const attachments = event?.attachments;
     let files: string[] = [];
     try {
       transaction(this.db, () => {
@@ -211,20 +242,20 @@ export class AccessRequests {
           WHERE id = ? AND status = 'pending'`).run(status, response ? JSON.stringify(response) : null, at, id);
         if (!result.changes) throw new HttpError(409, "closed");
         if (status === "withdrawn" || (status === "expired" && this.queue.pause.paused_ms !== null)) return;
-        const grant = response?.decision === "granted" ? response : undefined;
         const payload = {
           request_id: id, kind, status,
-          ...(grant && { valid_before: grant.valid_before, rules: grant.rules ?? [], targets: grant.ssh.hosts.map(h => h.name) }),
+          ...(grant && { valid_before: grant.valid_before, rules: grant.rules ?? [], ...event?.payload }),
           ...(response?.decision === "denied" && { reason: response.reason }),
         };
         this.queue.accept({
-          source: "access", id, occurred_at: at, delivery: "now", summary: `access request ${id} (${kind}): ${status}`, payload,
+          source: "access", id, occurred_at: at, delivery: "now", payload,
+          summary: `access request ${id} (${kind}): ${status}` + (event?.notice ? `. ${event.notice}` : ""),
         }, {
           builtin: true,
-          attachments: grant && ((seq, dir) => {
-            const attachments = sshFiles(request.ssh.public_key, grant.ssh, seq, dir);
-            files = attachments.map(file => join(dir, "access", "files", `${seq}-${file.name}`));
-            return attachments;
+          attachments: attachments && ((seq, dir) => {
+            const items = attachments(seq, dir);
+            files = items.map(file => join(dir, "access", "files", `${seq}-${file.name}`));
+            return items;
           }),
         });
       });
