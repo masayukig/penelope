@@ -106,6 +106,65 @@ const ok = (...deliveries: unknown[]) => Response.json({ protocol: 5, house, del
 const photoOk = (outfit_context: string, missing_samples?: string[]) => Response.json({ protocol: 5, house, deliveries: [], outfit_context, missing_samples });
 const photo = { ...awake, mood_face: "happy", outfit: { id: "knit", name: "Knit" }, avatar_revision: "a".repeat(40), wardrobe_view: null } as const;
 
+const accessRead: ConnectionIO["readIntake"] = async path => path === "/v1/access/approvals"
+  ? { status: 200, headers: { "content-type": "application/json" }, data: Buffer.from('{"items":null}') } : undefined;
+
+test("a failed intake read sends neither the previous access copy nor an empty replacement", async t => {
+  let available = true;
+  const uploads: string[] = [];
+  const connection = connect(t, {
+    readIntake: async (...args) => available ? accessRead(...args) : undefined,
+  }, () => ok(), undefined, (url, init) => {
+    uploads.push(String(init.body));
+    return new Response(null, { status: 204 });
+  });
+  await setImmediate();
+  assert.deepEqual(uploads, ['{"items":null}']);
+  available = false;
+  await connection.next(2000);
+  assert.deepEqual(uploads, ['{"items":null}']);
+});
+
+test("a stuck or failed access upload never holds up speech or the next sync", async t => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  let delivered = false;
+  const uploads: string[] = [];
+  const connection = connect(t, { readIntake: accessRead }, body => {
+    if (body.ack?.includes(ONE)) delivered = true;
+    return delivered ? ok() : ok(speech);
+  }, undefined, (url, init) => {
+    uploads.push(url.pathname + " " + String(init.body));
+    return pending;
+  });
+  await setImmediate();
+  await connection.next(2000);
+  assert.deepEqual(connection.requests[1]?.body.ack, [ONE]);
+  assert.deepEqual(uploads, ['/v1/agent/access-approvals {"items":null}']);
+  finish(new Response(null, { status: 503 }));
+  await setImmediate();
+  await connection.next(2000);
+  assert.equal(uploads.length, 2);
+});
+
+test("a house without an access endpoint is only tried again on reconnect", async t => {
+  let online = true;
+  const uploads: string[] = [];
+  const connection = connect(t, { readIntake: accessRead }, () => online ? ok() : new Response(null, { status: 503 }),
+    undefined, url => {
+      uploads.push(url.pathname);
+      return new Response(null, { status: 404 });
+    });
+  await setImmediate();
+  await connection.next(2000);
+  assert.equal(uploads.length, 1);
+  online = false;
+  await connection.next(2000);
+  online = true;
+  await connection.next(2000);
+  assert.equal(uploads.length, 2);
+});
+
 test("a refused photo sync retries with the photo snapshot and the pending ack", async (t) => {
   let calls = 0;
   const connection = connect(t, {
