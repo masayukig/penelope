@@ -2493,6 +2493,52 @@ test("a resident whose deployment stops on purpose shows as restarting until it 
   assert.equal((await house.agent("/sync", "POST", { protocol: 5, status: { paused: false, ...awake }, stopping: false })).status, 400);
 });
 
+test("a stop takes its acknowledgements but not its status, which can be older than the last sync or never taken", { timeout: 5_000 }, async (t) => {
+  const house = await open(t, undefined, undefined, owned);
+  await house.agent("/rooms/living/enter", "POST");
+  const lee = await house.signIn();
+  const tab = await lee.stream();
+  await tab.enter("living");
+  await conversationSync(house);
+  for (const text of ["Handled", "Not handled"]) {
+    assert.equal((await lee.call("/api/rooms/living/say", "POST", tab.ready.connection, { text })).status, 200);
+  }
+  const before = await conversationSync(house);
+  const speech = (sync: HouseConversationSyncResult) => rowsOf(sync, "conversation").filter(({ event }) => event.kind === "speech").map(({ event }) => event.id);
+  const [handled, waiting] = speech(before);
+  assert.ok(handled && waiting);
+
+  const stop = await house.agent("/sync", "POST", { protocol: 5, status: { ...awake, paused: true }, ack: [handled], stopping: true });
+  assert.equal(stop.status, 200);
+  const { house: view, deliveries } = await stop.json() as HouseConversationSyncResult;
+  assert.equal(view.resident, true);
+  assert.deepEqual(deliveries, []);
+  const { rooms, direct } = await lee.view();
+  assert.ok(rooms[0]?.occupants.some(({ id }) => id === "fern"));
+  assert.equal(direct[0]?.paused, false);
+  assert.deepEqual(speech(await conversationSync(house)), [waiting]);
+
+  const paused = await conversationSync(house, { ...awake, paused: true });
+  assert.equal(paused.house.resident, false);
+  assert.deepEqual(paused.deliveries, []);
+  assert.ok(!(await lee.view()).rooms[0]?.occupants.some(({ id }) => id === "fern"));
+});
+
+test("a stop drops an owner request only when it acknowledges it", async (t) => {
+  const house = await open(t, undefined, undefined, owned, appOrigin);
+  const phone = await house.signInApp();
+  await house.agent("/residence", "DELETE");
+  await conversationSync(house, asleep);
+  assert.equal((await phone.call(wakePath, "POST", undefined, { wake_at })).status, 202);
+  assert.equal((await phone.call(pausePath, "PUT")).status, 202);
+  const [wake] = rowsOf(await conversationSync(house, asleep), "wake");
+  assert.ok(wake);
+  // By its status alone, this stop would drop both.
+  const stop = await house.agent("/sync", "POST", { protocol: 5, status: { ...awake, paused: true }, ack: [wake.id], stopping: true });
+  assert.equal(stop.status, 200);
+  assert.deepEqual((await conversationSync(house, asleep)).deliveries.map(({ kind }) => kind), ["pause"]);
+});
+
 test("peeking and reading history do not join the room or record an entry", async (t) => {
   const house = await open(t);
   await house.agent("/rooms/living/enter", "POST");
