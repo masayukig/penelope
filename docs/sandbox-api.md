@@ -2,7 +2,7 @@
 
 sandbox の中の runner と道具が backend を呼ぶ口を決める。方針は
 [ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)・[ADR-0006](adr/0006-memory-kept-compatible-without-checks-committed-outside.md)・[ADR-0007](adr/0007-one-session-switched-nightly-with-a-one-turn-curator.md)・[ADR-0013](adr/0013-event-contents-in-sources-and-summaries-in-turns.md)・[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)・[ADR-0030](adr/0030-background-jobs-run-by-the-runner-and-their-end-as-an-event.md)・[ADR-0038](adr/0038-the-activity-record-kept-as-one-line-summaries-by-the-backend.md) にある。
-型は `packages/contract` の `src/sandbox.ts` が正である。サブエージェントの名前の形を確かめる関数は `src/agents.ts` にあり、runner と backend が同じものを使う。出来事の封筒と `/sources` は [events.md](events.md) にある。
+型は `packages/contract` の `src/sandbox.ts` と `src/usage.ts` が正である。サブエージェントの名前の形を確かめる関数は `src/agents.ts` にあり、runner と backend が同じものを使う。出来事の封筒と `/sources` は [events.md](events.md) にある。
 
 「未決」と書いた点は、実装の作業単位が決めて、この文書を直す。
 
@@ -21,7 +21,7 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 - 同じ UID で動くエージェントを、backend と UI が見分けるための欄である。確かめはしない（sandbox の中の名乗り）。
 
 - サブエージェントは出来事を取らない。本体からサブエージェントへの頼みは runner の中で直接渡り、backend はサブエージェントの列を持たない（[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)）。`agent` が `main` でない `GET /v1/events` は `400` で断る。
-- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口・`GET /v1/console` は `400` で断る。取り違えを防ぐためで、守りではない。
+- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・`POST /v1/usage`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口・`GET /v1/console` は `400` で断る。取り違えを防ぐためで、守りではない。
 
 ## 口の一覧
 
@@ -44,6 +44,7 @@ sandbox の中では、`packages/sandbox-client` の `Backend` が、この表�
 | `GET /v1/console?agent=main` | コンソールの有無 |
 | `POST /v1/partials` | 書きかけ（コンソールを有効にした配置だけ） |
 | `POST /v1/turns/end` | ターンの終わり |
+| `POST /v1/usage` | モデルの使用量を知らせる（書き込みだけ） |
 | `POST /v1/memory/repairs` | 夜の移動に伴う記憶の参照の修正をコミット |
 | `POST /v1/agents` | サブエージェントの状態（起こした・閉じた） |
 | `GET /v1/schedules?agent=`・`POST /v1/schedules`・`DELETE /v1/schedules/<id>?agent=` | 予約 |
@@ -330,6 +331,50 @@ Next: job_start {"command":"ask-agent 'helper' '--task' 'task-123' '<answer>'"}
 - 本体のターンが Pod ごと落ちて終わりを送れなかったときは送り直さない。backend は、同じエージェントの次のターンの `turn_start` を受けたとき、終わりの無い前のターンを `stopped` にする。
 - 記録に残せなかったとき（backend の中の誤り）も、ターンの終わりは断らない。
 
+## 使用量
+
+runner は [ADR-0148](adr/0148-show-daily-model-usage-and-estimated-cost-on-the-personal-page.md) の使用量を `POST /v1/usage` で知らせる。ターンの終わりの `context` とは別で、読み取り・保存・送信の成否をターンの終了、記憶のコミット、出来事の `ack` の条件にしない。
+
+### どこから読むか
+
+- runner は起動時に読み始め、以後は一定の間隔を空けて裏で同じ処理を繰り返す。対象は Pi のセッションの JSONL だけ。リンクをたどらない。大きなファイルも少しずつ読み、長い行の解析で会話の event loop を塞がない。
+- ファイルごとに前回読み終えた位置から、改行で終わった行までを読む。位置が無ければ先頭から読む。これが過去の取り込みにもなる。壊れた行は飛ばす。読めないファイルは位置を進めずに飛ばし、ほかを続ける。
+- 保存した位置がファイルの長さを超えるか、先頭以外で直前の 1 バイトが改行でなければ、そのファイルの末尾に位置を移し、件数だけをログに残す。
+- `message` の `assistant` と `toolResult`、独立した `usage`、`compaction` の各行に残る `usage` を一度ずつ数える。失敗・中断や再試行前の返事も含む。使用量が無い行や値の不正な行は送らない。文脈の編集や `tokensBefore` は足さない。`memory-eval.ts` はメモリ上のセッションなので対象外。
+- 道具の中で呼んだモデル（codemode の分類器や画像生成など）は `toolResult` の `usage` だけを数える。使いみちはその行の場所と区間で決め、額は記録の 4 種を使う（すべてちょうど 0 なら `null`）。
+
+| `purpose` | 判定（上から優先） |
+| --- | --- |
+| `compaction` | どのファイルでも `compaction` の行 |
+| `sub_agent` | `subAgentDir` の名前ごとのディレクトリ |
+| `night` | `sessionDir` の下の `verifier`・`curator` と、本体の振り返りの区間 |
+| `turn` | それ以外の本体（`sessionDir` 直下）。振り返りの印の無い過去の分も含む |
+
+本体では `Night.run` がセッションに残す `custom` 行（`customType: "penelope:night-reflection"`）の `data: true` から `false` までが振り返り。終了は `finally` で記す。切り替えに失敗して同じファイルが続いても、次の開始の印までは日中で、夜をやり直せば別の区間になる。閉じないまま runner が落ちた区間は、`memoryReads` と同じく次の印まで続く。
+
+### 報告する値
+
+通常の sandbox の認証で `{agent: "main", report_id, entries}`（`UsageReportRequest`）を送る。サブエージェントの分も runner がまとめる。`report_id` は報告ごとに一度だけ作る UUID（`isUuid`）。`entries` は次の欄だけを持つ `UsageSample` を 1〜100 件とする。
+
+| 欄 | 値 |
+| --- | --- |
+| `ended_at` | 使用量を記録した行の外側の `timestamp`（RFC 3339、`isRfc3339Instant`）。要求の開始時刻や報告時刻ではない |
+| `model` | `provider/model` または `unknown`。`unknown` はそのまま受ける。`provider/model` は最初の `/` の両側が空でなく、改行・制御文字・前後の空白は不可。全体で 512 UTF-16 コード単位まで。モデル欄の無い要約は直前の `model_change` か返事から取る。道具の結果などで記録からモデルを一つに特定できなければ `unknown` |
+| `purpose` | 上の表の使いみち |
+| `tokens` | `{input, output, cache_read, cache_write}`（`UsageKinds`）。各値は 0 以上の安全な整数で、和は正の安全な整数 |
+| `usd` | 同じ 4 欄のドル額（0 以上の有限数）。単価なしは全体を `null` にする |
+
+- Pi の `usage` と `usage.cost` の `input`・`output`・`cacheRead`・`cacheWrite` を写す。`reasoning` は出力の一部。額は丸めず、4 種ともちょうど 0 か内訳が無ければ `null`。OpenRouter などで `totalFromProvider` が真でも、請求額で上書きされた `cost.total` は使わない。
+- `claude-bridge/<id>` だけは登録単価が 0 なので、行を読むときに `@earendil-works/pi-ai/providers/all` の `getBuiltinModels("anthropic").find(m => m.id === id)` で同梱のモデルを引く。同じ ID が無いか単価が 4 種とも 0 なら `null`。それ以外はそのモデルと `cost` ごと複製した `usage` を `@earendil-works/pi-ai` の `calculateCost` に渡し、4 種の額を使う。報告のモデル名、bridge の登録単価、Pi の記録は変えない。
+
+### 読み取り位置と再送
+
+1. 使用量のために永続 HOME に残すのは、ファイルごとの読み取り位置と送信中の報告 1 件だけ。次に読むバイト位置と一緒に、振り返りの区間の中かどうかと直前のモデルを残す。送る値が無い範囲は報告せず位置だけ進める。
+2. 初回の送信前に、報告 ID・中身・受領後に進める位置を一緒に保存する。送るのは報告の欄だけで、位置や元の行は送らない。backend は[日計と報告 ID を一緒に保存](backend.md#使用量)して `204` を返す。受領済みの ID が残っていれば加算せず `204`。不正な要求は全体を `400` で断り、保存できなければ `500` を返す。
+3. `204` なら位置を進めて報告を消す。この 2 つは一緒に確定する。`400` でも同様に進めて捨て、件数だけをログに残す。それ以外の失敗では間隔を空け、再起動後も同じ ID・同じ中身で送り直す。確定するまで次の報告は作らない。
+
+会話の内容は送らず、使用量の状態にも残さない。ログは件数だけとし、ファイル名、行、エラーの原文、要求・応答の body は出さない。
+
 ## 予約
 
 - 予約は、cron の式か 1 回の時刻（RFC 3339）のどちらか一方と、理由（`reason`）を持つ。
@@ -525,4 +570,4 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## 状態コード
 
-成功で body の無いもの（ack・途中経過・書きかけ・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
+成功で body の無いもの（ack・途中経過・書きかけ・ターンの終わり・使用量・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
