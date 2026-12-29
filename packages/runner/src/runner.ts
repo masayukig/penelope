@@ -30,7 +30,7 @@ import { ANSWER_REMINDER } from "./answer-reminder.ts";
 import { ClaudeBridgeUnavailable, claudeLimitExtension } from "./claude-bridge.ts";
 import type { Config } from "./config.ts";
 import { type Connector, readConnectors } from "./connectors.ts";
-import { DayTurn, deferReplayOnSleep, trackDayInputs } from "./day-turn.ts";
+import { DayTurn, deferReplay, trackDayInputs } from "./day-turn.ts";
 import { MemoryExtensionTrials } from "./extensions.ts";
 import { FOLD_ASK, foldExtension, TURN_END } from "./fold.ts";
 import { withHeartbeatPending } from "./heartbeat-pending.ts";
@@ -139,7 +139,8 @@ export class Runner {
     }, () => this.subAgents.modelOverrides());
     const pi = {
       config: options.config, modelRuntime: options.modelRuntime, turnModels, settings: options.settings,
-      log: this.log, imageLimits: options.imageLimits, claudeLimits: claudeLimitExtension(this.backend, this.stopLimits.signal),
+      log: this.log, promptGuidance: options.promptGuidance, imageLimits: options.imageLimits,
+      claudeLimits: claudeLimitExtension(this.backend, this.stopLimits.signal),
     };
     // A sub-agent has Pi's tools alone, and its turns are not folded.
     this.subAgents = new SubAgents({
@@ -175,7 +176,7 @@ export class Runner {
         ...subAgentTools(this.subAgents), ...jobTools(this.jobs, options.config.jobs),
       ],
       extensions: [
-        deferReplayOnSleep,
+        deferReplay,
         ...(options.promptGuidance?.size || this.house
           ? [promptGuidanceExtension(options.promptGuidance, this.config.memoryDir, () => this.daytimePrompt)]
           : []),
@@ -324,7 +325,7 @@ export class Runner {
   private deliver(events: DeliveredEvent[]): void {
     const turn = this.day;
     const control = events.some((event) => event.source === "control");
-    if (turn && control && events.some(nightlyPayload)) turn.requestSleep();
+    if (turn && control && events.some(nightlyPayload)) turn.deferInputs();
     if (!turn || control || this.inbox.length > 0) {
       this.inbox.push(...events);
       this.wake?.();
@@ -369,7 +370,7 @@ export class Runner {
       const pause = this.pause.signal;
       const [text, images] = await this.input(events);
       if (pause.aborted || signal.aborted) continue;
-      await this.turnOf(this.session!.session, text, { day: events, ...(images ? { images } : {}) });
+      await this.turnOf(this.session!, text, { day: events, ...(images ? { images } : {}) });
     }
   }
 
@@ -386,12 +387,13 @@ export class Runner {
    * (ADR-0015). The request before folding is for turns that called a tool
    * but wrote no text (ADR-0071). The nightly turns are none of that.
    */
-  private async turnOf(session: AgentSession, input: string, kind: TurnKind): Promise<Outcome & { turn_id: string }> {
-    const main = this.session?.session === session ? this.session : undefined;
+  private async turnOf(opened: OpenSession, input: string, kind: TurnKind): Promise<Outcome & { turn_id: string }> {
+    const { session } = opened;
+    const loop = opened.beginTurn();
     let day: DayTurn | undefined;
     let handed: Pick<TurnEndRequest, "seqs" | "night">;
     if ("day" in kind) {
-      day = new DayTurn(session, kind.day);
+      day = new DayTurn(session, kind.day, loop);
       handed = { seqs: day.seqs };
     } else {
       handed = { night: kind.night };
@@ -413,6 +415,7 @@ export class Runner {
         compactions++;
         context = undefined;
       } else if (day && event.type === "message_end" && event.message.role === "assistant") {
+        if (loop.lastToolResponse) day.deferInputs();
         const { stopReason, usage } = event.message;
         const tokens = calculateContextTokens(usage);
         const context_window = session.model?.contextWindow;
@@ -426,7 +429,7 @@ export class Runner {
     this.turn = turn;
     let preparing: string | undefined;
     try {
-      const notices = await main?.beforeTurn() ?? [];
+      const notices = await opened.beforeTurn();
       const [status, outside] = await Promise.all([
         day ? this.backend.status(AbortSignal.any([pause, AbortSignal.timeout(5_000)])).catch((error: unknown) => {
           if (!pause.aborted && !(error instanceof BackendError && error.status === 404)) this.log(`status not read: ${errorMessage(error)}`);
@@ -463,6 +466,7 @@ export class Runner {
       for (;;) {
         if (day) await day.prompt(text, images);
         else await session.prompt(text);
+        if (loop.reason) break;
         images = undefined;
         // Pi may have finished before a steer or follow-up reached it; what is
         // left in its queue is run as a prompt of the same turn.
@@ -471,13 +475,13 @@ export class Runner {
           count = queued.length;
           await Promise.allSettled(queued);
         }
-        if (pause.aborted || this.stopping || day?.sleepRequested || session.pendingMessageCount === 0) break;
+        if (pause.aborted || this.stopping || day?.deferring || session.pendingMessageCount === 0) break;
         const { steering, followUp } = session.clearQueue();
         text = [...steering, ...followUp].join("\n\n");
       }
       // Like the fold request, this is part of the turn but takes no new events.
       this.day = undefined;
-      if (day && !pause.aborted && !this.stopping && this.outcome(session, undefined).result === "done") {
+      if (day && !pause.aborted && !this.stopping && this.outcome(session, loop.reason).result === "done") {
         const notice = day.answers.notice();
         if (notice !== undefined) {
           remindedAt = day.answers.toolCalls;
@@ -485,30 +489,34 @@ export class Runner {
         }
       }
     } catch (error) {
-      if (!pause.aborted) {
+      if (!pause.aborted && !loop.reason) {
         failed = error instanceof ClaudeBridgeUnavailable ? "bridge-unavailable" : "request";
         thrown = requestError(session.model, error);
         this.log(`turn ${turn.id} failed: ${thrown}`);
       }
     } finally {
       this.day = undefined;
-      if (day && (failed === "request" || pause.aborted || this.stopping || day.sleepRequested)) {
+      if (day && (failed === "request" || pause.aborted || this.stopping || day.deferring)) {
         await Promise.allSettled(day.queued);
         session.clearQueue();
       }
-      if (day?.sleepRequested && !pause.aborted) {
+      if (day?.deferring && !pause.aborted) {
         const deferred = day.deferred();
         for (const seq of deferred) this.taken.delete(seq);
         handed.seqs = day.seqs.filter((seq) => !deferred.has(seq));
       }
     }
-    let outcome: Outcome = pause.aborted ? { result: "stopped" } : this.outcome(session, thrown);
+    let outcome: Outcome = pause.aborted ? { result: "stopped" } : this.outcome(session, loop.reason ?? thrown);
     if (day && remindedAt !== undefined) this.log(day.answers.result(remindedAt, outcome.result));
     if (day && !failed) {
       if (remindedAt === undefined && outcome.result === "done" && this.config.turnFold && called && !spoke && !this.stopping) {
         asked = true;
-        const asking = this.outcome(session, await this.ask(session, turn.id));
-        if (asking.result !== "done") {
+        const error = await this.ask(session, turn.id);
+        const asking = this.outcome(session, loop.reason ?? error);
+        if (loop.reason) {
+          session.clearQueue();
+          outcome = asking;
+        } else if (asking.result !== "done") {
           outcome = { ...asking, reason: `The request before folding: ${asking.reason ?? ""}` };
         }
       }
@@ -517,7 +525,7 @@ export class Runner {
     if (pause.aborted) outcome = { result: "stopped", reason: "Paused by the owner." };
     this.daytimePrompt = undefined;
     turn.stopRecording();
-    await main?.finishTurn(outcome.result);
+    await opened.finishTurn(outcome.result);
     this.log(`turn ${turn.id}: folded ${this.folded}, asked ${asked ? "yes" : "no"}, compactions ${compactions}`);
     await turn.end({ ...outcome, ...handed, ...(context === undefined ? {} : { context }) }, "night" in kind ? kind.afterCommit : undefined);
     this.turn = undefined;
@@ -582,7 +590,7 @@ export class Runner {
     // A nightly event that comes again after its switch was made only needs telling.
     let report: { stages: NightStages; memory_reads?: MemoryReadsSnapshot } | undefined;
     if (this.state?.nightly !== event.seq) {
-      const night = await this.night.run(event.seq, payload.review_date, this.session!.session, this.state!);
+      const night = await this.night.run(event.seq, payload.review_date, this.session!, this.state!);
       this.state = night.state;
       await writeState(this.config, night.state).catch((error: unknown) => {
         // The rotation's write can still persist the checkpoint with the new session.
