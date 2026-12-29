@@ -1086,6 +1086,63 @@ test("recent memory stays with the main session through reflection and refreshes
   assert.match(calls.at(-1)!.systemPrompt, /Evening watering/);
 });
 
+test("a failed summary leaves later work in the next session and reports each turn separately", async () => {
+  const { fake, start, calls, config } = await world();
+  config.recentMemory = true;
+  await mkdir(join(config.memoryDir, "diary"));
+  await writeFile(join(config.memoryDir, "diary/2026-11-14.md"), "daily walk");
+  await start((call) => {
+    if (call.lastRole === "user" && call.tools.includes("unchanged") && call.lastText.includes("recent/routines.md")) {
+      return { calls: [{ tool: "write", args: { path: "recent/routines.md", content: "Evening walk" } }] };
+    }
+    return { text: "ok" };
+  });
+  fake.push(nightly(1));
+  await until(() => acked(fake).includes(1));
+  fake.push(ui(2, "hello"));
+  await until(() => acked(fake).includes(2));
+
+  const reflection = calls.find(isReflection)!.lastText;
+  assert.match(reflection, /as usual today.*T\d\d:\d\d:\d\d.*after midnight/s);
+  const verifier = calls.find((c) => isVerifier(config, c))!.lastText;
+  assert.match(verifier, /ordinary parts of daily life/);
+  assert.doesNotMatch(reflection + verifier, /Today's diary is/);
+  const ends = (fake.sent("POST", "/v1/turns/end") as TurnEndRequest[]).filter((e) => e.night?.stage === "summarizer");
+  assert.deepEqual(ends.map((e) => [e.agent, e.night?.seq, e.result]), [["main", 1, "failed"], ["main", 1, "done"]]);
+  assert.notEqual(ends[0]!.turn_id, ends[1]!.turn_id);
+  const [rotation] = fake.sent("POST", "/v1/sessions/rotated") as SessionRotatedRequest[];
+  const stage = rotation!.stages!.summarizer!;
+  assert.equal(stage.result, "failed");
+  assert.ok(stage.reason);
+  assert.deepEqual(stage.turns.map((turn) => turn.turn_id), ends.map((e) => e.turn_id));
+  assert.match(calls.at(-1)!.systemPrompt, /Evening walk/);
+});
+
+test("a failed summary turn keeps the model error in both reports", async () => {
+  const { fake, start, config } = await world();
+  config.recentMemory = true;
+  await mkdir(join(config.memoryDir, "diary"));
+  await writeFile(join(config.memoryDir, "diary/2026-11-03.md"), "walk");
+  await start((call) => call.tools.includes("unchanged") ? { error: "model unavailable" } : { text: "ok" });
+  fake.push(nightly(1));
+  await until(() => acked(fake).includes(1));
+  const ends = fake.sent("POST", "/v1/turns/end") as TurnEndRequest[];
+  assert.equal(ends.find((e) => e.night?.stage === "summarizer")?.reason, "model unavailable");
+  const [rotation] = fake.sent("POST", "/v1/sessions/rotated") as SessionRotatedRequest[];
+  assert.equal(rotation!.stages!.summarizer!.turns[0]!.reason, "model unavailable");
+});
+
+test("a failed verifier skips summaries without spending the first night", async () => {
+  const { fake, start, config } = await world();
+  config.recentMemory = true;
+  await start((call) => isVerifier(config, call) ? { error: "unavailable" } : { text: "ok" });
+  fake.push(nightly(1));
+  await until(() => acked(fake).includes(1));
+  const [rotation] = fake.sent("POST", "/v1/sessions/rotated") as SessionRotatedRequest[];
+  assert.deepEqual(rotation!.stages!.summarizer, { result: "skipped", turns: [] });
+  assert.equal((await readState(config))!.recentMemory, undefined);
+});
+
 test("daytime guidance stays through the request before folding and is absent from reflection", async () => {
   const { fake, start, calls, config } = await world({ turnFold: true });
   await mkdir(config.agentDir, { recursive: true });
@@ -1143,6 +1200,8 @@ test("the nightly event runs reflection, verifier and curator in separate contex
   const reflection = calls.find(isReflection)!;
   assert.ok(reflection.userTexts.some((text) => text.includes("a day's talk")), "the reflection is in the day's session");
   const verifier = calls.find((c) => isVerifier(config, c))!;
+  assert.doesNotMatch(reflection.userTexts.at(-1)!, /as usual today|summarizer/);
+  assert.doesNotMatch(verifier.userTexts[0]!, /ordinary parts of daily life/);
   assert.equal(verifier.userTexts.length, 1, "the verifier starts from an empty context");
   assert.ok(verifier.userTexts[0]!.includes(join(config.sessionDir, sessionsBefore.find((name) => name.endsWith(".jsonl"))!)));
   const curator = calls.find((c) => isCurator(config, c))!;

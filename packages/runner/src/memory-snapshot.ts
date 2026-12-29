@@ -19,11 +19,16 @@ const proc = (handle: FileHandle, name = "") => join(`/proc/self/fd/${handle.fd}
 
 // Pin each directory before descending. A concurrent rename or symlink swap in
 // live memory must not turn a read into a lookup outside the snapshot's source.
-async function withDirectory<T>(path: string, work: (handle: FileHandle) => Promise<T>): Promise<T> {
+async function withDirectory<T>(path: string, work: (handle: FileHandle) => Promise<T>, create = false): Promise<T> {
   let handle = await open(sep, directory);
   try {
     for (const name of resolve(path).split(sep).filter(Boolean)) {
-      const next = await open(proc(handle, name), directory);
+      const child = proc(handle, name);
+      const next = await open(child, directory).catch(async (error: NodeJS.ErrnoException) => {
+        if (!create || error.code !== "ENOENT") throw error;
+        await mkdir(child);
+        return open(child, directory);
+      });
       await handle.close();
       handle = next;
     }
@@ -33,9 +38,13 @@ async function withDirectory<T>(path: string, work: (handle: FileHandle) => Prom
   }
 }
 
+export function withMemoryDirectory<T>(path: string, work: (dir: string) => Promise<T>, create = false): Promise<T> {
+  return withDirectory(path, (handle) => work(proc(handle)), create);
+}
+
 type ReadFile<T> = (handle: FileHandle, bytes: number) => Promise<T>;
 
-async function withPlainFile<T>(path: string, read: ReadFile<T>): Promise<T> {
+export async function withPlainFile<T>(path: string, read: ReadFile<T>): Promise<T> {
   const handle = await open(path, file);
   try {
     const info = await handle.stat();
