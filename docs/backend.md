@@ -356,6 +356,15 @@ backend は A2A の成果画像（[ADR-0047](adr/0047-exchange-images-over-a2a.m
 - 起きているとき、眠気が設定の限界を超えたら安全網が既定の睡眠時間で同じ操作を行う。起動時、ターンの終了時と定期的に判定する。既定の限界は振り返りのためにコンテキストの余裕を残す。
 - 前に成功した棚卸しの `review_date` と、今回眠りを求めた配置の時間帯での日付の差が 7 日以上なら、棚卸しにする。完了報告の時刻から 7×24 時間を数えるのではない。成功の記録がなければ最初の眠りで棚卸しをし、失敗では基準を進めない。制御イベントの `review_date` は、その眠りを求めた現地の日付。
 
+### 要約の記録
+
+**未実装**。[ADR-0154](adr/0154-carry-recent-events-and-routines-into-the-main-session.md)。有効な配置では整理係と新しいセッションの間に要約係が入る。[runner の知らせ](sandbox-api.md#要約のターンと段の結果)を次のように扱う。
+
+- 要約係の変更もターン末に通常どおりコミットし、`Night-stage: summarizer` と `Night: <seq>` を付ける。本文をログ、失敗理由、段の結果に残さない。
+- `packages/backend/src/db.ts` の `MIGRATIONS` に 1 件足す。照合係を足した版 9 と同じく、既存の行、`memory_change` を含む列と索引を保って `turns` を作り直し、`stage` の CHECK に `summarizer` を加える。設定の有無によらず DB の版が 1 つ上がる。移行は一方通行なので反映前にバックアップを取り、旧版に戻すときは DB も戻す。
+- `session_rotations.stages` の JSON に報告された `summarizer` をそのままの順で持つ。今回の `main`・夜の `seq`・段・`turn_id` が一致したターンの変更量だけを各仕事に付ける。全件で計測できた場合だけ段にも合計を付ける。仕事のない段には付けない。段の失敗は夜の失敗に数え、眠りの完了と棚卸しの成否の判定には使わない。
+- 欄がない夜はそのまま扱う。無効な配置も同じ形なので、旧記録専用の読み替えや書き戻しは要らない。runner と backend は同じ版で使う。版差のためだけの分岐を置く場合は [ADR-0109](adr/0109-mark-compat-branches-with-the-version-to-remove-them.md) に従い、次の minor で外す。ディスク上の分岐なら新しい形を見分ける条件も記す。
+
 ### オーナーが寝かせる
 
 [取り込み口の `POST /v1/owner-sleep`](events.md#receivers-のプラグイン用の口) でだけ受ける。UI、コンソール、sandbox にはこの口を置かない。起床と同じく receivers の接続の種類のプラグインが中継できる。backend は居場所やオーナーの識別子を受け取らない。
