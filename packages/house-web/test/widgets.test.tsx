@@ -221,7 +221,7 @@ test("an unknown component leaves the neighboring widget usable", async () => {
   await open([board, { ...clock, components: [{ id: "root", component: "Future" }] }]);
   show();
   await screen.findByText(/表示できません/);
-  assert.ok(screen.getByText("Water the plants"));
+  assert.ok(await screen.findByText("Water the plants"));
 });
 
 test("moving a widget down saves the new order for this connection", async () => {
