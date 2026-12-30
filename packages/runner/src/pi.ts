@@ -18,21 +18,24 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { modelRef, type NightTurnStage, type TurnResult } from "@penelope/contract";
 
-import { bridgeExtensionPath, bridgeFailure, CLAUDE_BRIDGE_MODELS, CLAUDE_BRIDGE_PROVIDER, ClaudeBridgeUnavailable, guardBridgeErrors } from "./claude-bridge.ts";
+import { bridgeExtensionPath, bridgeFailure, bridgeModels, CLAUDE_BRIDGE_PROVIDER, ClaudeBridgeUnavailable, guardBridgeErrors } from "./claude-bridge.ts";
 import type { Config } from "./config.ts";
 import { imageLimitExtension } from "./image-limit.ts";
 import { deploymentMcp } from "./mcp.ts";
 import type { TurnModels } from "./model-settings.ts";
 import type { DaytimeRecords, MemoryFile } from "./night-memory.ts";
+import type { RecentMemory } from "./summarizer.ts";
 import type { MemoryRead } from "./memory-reads.ts";
 import { longCommandHint } from "./prompts.ts";
 import { type ExtensionNotice, type MemoryExtensionTrials, SessionExtensions } from "./extensions.ts";
+import { guardToolLoops, ToolLoop } from "./tool-loop.ts";
 import { errorMessage, writeAtomic } from "./util.ts";
 
 export interface PiSetup {
   config: Config;
   modelRuntime: ModelRuntime;
   turnModels: TurnModels;
+  claudeLimits?: ExtensionFactory;
   /** Pi's settings. A deployment reads them from Pi's directory. */
   settings: () => SettingsManager;
   log: (line: string) => void;
@@ -40,6 +43,7 @@ export interface PiSetup {
   /** The runner's own factories, given to Pi as they are. */
   extensions: ExtensionFactory[];
   imageLimits?: ReadonlyMap<string, number> | undefined;
+  promptGuidance?: ReadonlySet<string> | undefined;
   /** Night workers use only the supplied file tools, with no skills or other resources. */
   fileOnly?: boolean;
   /** Opt in to the owner's extensions; with trials, only for her own session, also to memory extensions. */
@@ -52,6 +56,7 @@ export interface SessionState {
   nightly?: number;
   verifierMemory?: MemoryFile[];
   curatorMemory?: MemoryFile[];
+  recentMemory?: RecentMemory;
   unverifiedRecords?: DaytimeRecords[];
   memoryReads?: MemoryRead[];
   lastTopicReviews?: [path: string, date: string][];
@@ -127,6 +132,7 @@ export interface OpenSession {
   close(): Promise<void>;
   /** Refresh changed disk extensions and return any new diagnostics for this turn. */
   beforeTurn(): Promise<ExtensionNotice[]>;
+  beginTurn(): ToolLoop;
   finishTurn(result: TurnResult): Promise<void>;
 }
 
@@ -176,6 +182,12 @@ export async function openSession(
   const bridgePath = setup.turnModels && await bridgeExtensionPath(config.claudeBridge, config.agentDir, setup.log);
   const extensionPaths = [...(bridgePath ? [bridgePath] : []), ...(disk?.paths ?? [])];
   const mcp = !fileOnly && config.mcpConfigFile ? deploymentMcp(config.mcpConfigFile, setup.log) : undefined;
+  let loop: ToolLoop | undefined;
+  const stopExtensionInput: ExtensionFactory = (pi) => {
+    pi.on("input", (event) => {
+      if (event.source === "extension" && loop?.reason) return { action: "handled" };
+    });
+  };
   const resourceLoader = new DefaultResourceLoader({
     cwd: config.home,
     agentDir: config.agentDir,
@@ -184,8 +196,10 @@ export async function openSession(
     noSkills: fileOnly === true,
     extensionFactories: [
       ...setup.extensions,
+      ...(setup.promptGuidance?.size ? [stopExtensionInput] : []),
       ...(config.bashTimeoutSeconds ? [bashTimeoutExtension(config.bashTimeoutSeconds)] : []),
       ...(bridgePath ? [guardBridgeErrors] : []),
+      ...(bridgePath && setup.claudeLimits ? [setup.claudeLimits] : []),
       ...(setup.imageLimits?.size ? [imageLimitExtension(setup.imageLimits)] : []),
       ...(fileOnly ? [] : [createCodemodeExtension({ mode: "on" })]),
       ...(mcp ? [{ name: MCP_NAME, factory: mcp }] : []),
@@ -209,9 +223,9 @@ export async function openSession(
       setup.log("Claude bridge: could not load the deployment extension; check the mount and pinned versions");
       return false;
     }
-    const missing = CLAUDE_BRIDGE_MODELS.filter((id) => modelRuntime.getModel(CLAUDE_BRIDGE_PROVIDER, id)?.api !== CLAUDE_BRIDGE_PROVIDER);
-    if (missing.length) setup.log(`Claude bridge: the deployment extension did not register ${missing.join(", ")}`);
-    return missing.length < CLAUDE_BRIDGE_MODELS.length;
+    if (bridgeModels(modelRuntime.getModels(CLAUDE_BRIDGE_PROVIDER)).length) return true;
+    setup.log("Claude bridge: the deployment extension did not register any eligible Opus or Sonnet model");
+    return false;
   }
   await resourceLoader.reload();
   let model;
@@ -249,6 +263,7 @@ export async function openSession(
   }
   let bridgeReady = checkExtensions();
   setup.turnModels?.remember(session, diskExtensions?.trials !== undefined, () => bridgeReady);
+  if (setup.promptGuidance?.size) guardToolLoops(session, setup.promptGuidance, () => loop);
   let closing: Promise<void> | undefined;
   async function closeSession(): Promise<void> {
     try {
@@ -291,7 +306,12 @@ export async function openSession(
       }
       return disk.takeNotes();
     },
+    beginTurn() {
+      loop = new ToolLoop(setup.diskExtensions?.log ?? setup.log);
+      return loop;
+    },
     async finishTurn(result) {
+      loop = undefined;
       await disk?.finish(result);
     },
   };

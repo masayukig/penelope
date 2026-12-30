@@ -524,6 +524,83 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX sleeps_requested ON sleeps (requested_ms);
   CREATE INDEX sleeps_unsent_wake ON sleeps (control_seq) WHERE woken_ms IS NOT NULL AND wake_notice_seq IS NULL;
   `,
+  `
+  CREATE TABLE usage_daily (
+    day TEXT NOT NULL,
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    priced INTEGER NOT NULL,
+    input INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL,
+    cache_write INTEGER NOT NULL,
+    usd_input REAL,
+    usd_output REAL,
+    usd_cache_read REAL,
+    usd_cache_write REAL,
+    PRIMARY KEY (day, model, purpose, priced)
+  );
+  CREATE TABLE usage_receipts (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    received_at TEXT NOT NULL
+  );
+  CREATE INDEX usage_received ON usage_receipts (received_at);
+  `,
+  `
+  CREATE TABLE sub_agent_model_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    model     TEXT NOT NULL,
+    thinking  TEXT NOT NULL
+  );
+  `,
+  `
+  CREATE TABLE usage_start (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    started_at TEXT NOT NULL
+  );
+  CREATE TABLE usage_totals (
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    input INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL,
+    cache_write INTEGER NOT NULL,
+    usd_input REAL,
+    usd_output REAL,
+    usd_cache_read REAL,
+    usd_cache_write REAL,
+    PRIMARY KEY (model, purpose)
+  );
+  `,
+  `
+  CREATE TABLE turns_next (
+    turn_id       TEXT PRIMARY KEY,
+    agent         TEXT NOT NULL,
+    started_at    TEXT,
+    ended_at      TEXT,
+    result        TEXT CHECK (result IN ('done', 'failed', 'stopped')),
+    reason        TEXT,
+    recorded_at   TEXT,
+    triggers      TEXT NOT NULL DEFAULT '[]',
+    trigger_count INTEGER NOT NULL DEFAULT 0,
+    tools         INTEGER NOT NULL DEFAULT 0,
+    night_seq     INTEGER,
+    stage         TEXT CHECK (stage IN ('reflection', 'verifier', 'curator', 'summarizer')),
+    at            TEXT NOT NULL,
+    memory_change TEXT
+  );
+  INSERT INTO turns_next (rowid, turn_id, agent, started_at, ended_at, result, reason,
+    recorded_at, triggers, trigger_count, tools, night_seq, stage, at, memory_change)
+    SELECT rowid, turn_id, agent, started_at, ended_at, result, reason,
+      recorded_at, triggers, trigger_count, tools, night_seq, stage, at, memory_change FROM turns;
+  DROP TABLE turns;
+  ALTER TABLE turns_next RENAME TO turns;
+  CREATE INDEX turns_at ON turns (at);
+  CREATE INDEX turns_agent ON turns (agent, at);
+  CREATE INDEX turns_open ON turns (agent) WHERE ended_at IS NULL AND result IS NULL;
+  CREATE INDEX turns_night ON turns (night_seq, stage) WHERE night_seq IS NOT NULL;
+  CREATE INDEX turns_failed ON turns (recorded_at) WHERE result = 'failed';
+  `,
 ];
 
 /** Opens the file (or `:memory:`) and brings its schema up to date. */

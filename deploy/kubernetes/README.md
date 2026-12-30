@@ -89,7 +89,7 @@ base が決めている場所:
 | sandbox `PENELOPE_BACKEND_URL` | `https://backend.penelope.internal`（Pod の `hostAliases`。Sentinel が backend の socket へつなぐ） |
 | sandbox `PENELOPE_CONNECTORS_DIR` | `/etc/penelope/connectors` |
 | sandbox `PENELOPE_OWNER_SKILLS_DIR` | `/skills` |
-| sandbox `PENELOPE_IMAGE_SKILLS` | 未設定（image のすべての skill が一覧の対象） |
+| sandbox `PENELOPE_IMAGE_SKILLS` | 未設定（共通の image の skill が一覧の対象） |
 | Sentinel の受け口 | `15001`（TCP）・`15053`（名前解決）。`sentinel.yaml` の `listen` をこれに合わせる |
 | Sentinel の API server 向けの token | `/run/secrets/penelope-sentinel/kube/token`・`ca.crt`（`kubernetes.default.svc` を登録するときに使う） |
 
@@ -110,6 +110,7 @@ base が決めている場所:
 | `sandbox/env` | `PENELOPE_ROLE`・`PENELOPE_OWNER` | 役目とオーナー（システムプロンプトに入る） |
 | `sandbox/env`・`sandbox/models.json` | `PENELOPE_MODEL=openai/gpt-5.5`、provider `openai` | Pi の既定のモデルと選べるモデルの定義 |
 | `sandbox/env` | `PENELOPE_THINKING`（任意） | 既定の思考の深さ。未指定は Pi の設定に従う |
+| `sandbox/env` | `PENELOPE_RECENT_MEMORY`（任意、既定 `off`） | `on` で[夜に日記を要約し、次のセッションで本体に渡す](../../docs/sandbox-api.md#最近の出来事と習慣)。夜のモデルと `TZ` は共通。`off` に戻しても要約ファイルは残る。 |
 | `sandbox/env` | `PENELOPE_NIGHT_MODEL`（任意、見本では未設定） | 夜の照合係と整理係の既定のモデル（`<provider>/<model>`）。未指定は日中のモデル（下の「モデルの設定」） |
 | `sandbox/env` | `PENELOPE_NIGHT_THINKING`（任意、見本では未設定） | 夜の照合係と整理係の既定の思考の深さ。未指定は日中の思考の深さ（下の「モデルの設定」） |
 | `sandbox/env` | `PENELOPE_OWNER_EXTENSIONS_DIR`（任意、見本では未設定） | オーナーの Pi 拡張を読み取り専用で mount した絶対パス（下の「Pi 拡張」） |
@@ -213,6 +214,8 @@ kubectl -n penelope exec penelope-0 -c sandbox -- penelope-memory-eval
 
 省略または `false` は補強なし。印を変更したら Pod を作り直す。Web UI でモデルを替えた場合は、切り替え先を使う最初のターンから補強の有無が変わる。
 
+[ツールの繰り返しの歯止め](../../docs/sandbox-api.md#ツールの繰り返しでターンを終えるとき)も、この印を使う。日中の本体、夜の各ターン、サブエージェントが対象で、プロンプトの補強は日中の本体だけのままとする。仮想モデルを使う場合は、ターンの最初の振り分け先の印で決まる。印を省いたモデル、`false` のモデル、Claude bridge には歯止めを掛けない。上限を変える設定はない。
+
 設定用の schema 8 への migration は一方通行である。更新前に SQLite を backup し、版 7 までの backend に戻すときは更新前の backup も戻す。
 
 ## Claude bridge（任意）
@@ -225,6 +228,7 @@ penelope は `sandbox` image をそのまま使い、Claude Code を同梱・配
 - Pod ごとの `emptyDir` を、init container には書き込み可、sandbox には `/opt/penelope/runner/claude-bridge` に読み取り専用で mount する。HOME や `/memory` にはインストールしない。
 - 配置の `package.json` と `package-lock.json` に `pi-claude-bridge`、Agent SDK と対象のネイティブパッケージを完全な版と `integrity` で固定する。Pi のピア依存は sandbox と同じ `1.11.0` にそろえる。Opus 5.6 を 100 万トークンのコンテキストで使うには `pi-claude-bridge` を `0.13.4` に固定する。`0.13.3` では Pi が Opus 5.6 を提供しても 20 万トークンになる。
 - init container はその lockfile から `npm ci --omit=dev --omit=optional --ignore-scripts` で入れる。`--omit=optional` を使うので、Debian の Linux x64 なら `@anthropic-ai/claude-agent-sdk-linux-x64` を SDK と同じ版の直接依存にする。arm64 では対応する glibc パッケージを使う。npm の integrity 検査を使い、取得や展開に失敗した init container の後から sandbox を起動しない。
+- [ADR-0151](../../docs/adr/0151-allow-deployments-to-patch-pi-claude-bridge.md) に従い、配置で内容を固定した小さなパッチを使う場合は、`npm ci` の後に init container で `pi-claude-bridge` だけに当てる。Claude Code、Agent SDK、ほかのパッケージは改変しない。適用前のファイルが想定と違うか、パッチを当てられなければ init container を失敗させる。未改変の bridge で sandbox を起動しない。
 - 拡張の入口は `/opt/penelope/runner/claude-bridge/node_modules/pi-claude-bridge/src/index.ts`。runner は通常の Pi 拡張として読み、sandbox に入っている Pi を使う。SDK は同梱の実行可能ファイルを起動する。配置は外部の実行ファイルを指定しない。版を上げるときは lockfile と入口を確認し、同じ sandbox 版で起動とモデル選択を確かめる。
 - `PI_CODING_AGENT_DIR` が指す Pi の設定ディレクトリ（既定は `/home/agent/.pi/agent`）の `claude-bridge.json` に、次の設定を読み取り専用で置く。`plan` はオーナーの契約に合わせる。`max` の指定自体は認証や課金先の確認にはならない。実資格情報を使う試験や Extra Usage の設定はオーナーが確認する。
 
@@ -257,14 +261,15 @@ penelope は `sandbox` image をそのまま使い、Claude Code を同梱・配
 
 ### 選択と失敗
 
-- 有効な配置の個人ページでは、日中・夜ともに `claude-bridge/claude-opus-5-6`、`claude-bridge/claude-opus-5-5`、`claude-bridge/claude-sonnet-5-5` のうち、拡張が登録したモデルだけを選べる。runner は未登録のモデル ID をログに残す。
-- `models.json` で同じ provider を定義しない。配置の既定には bridge を指定せず、bridge の選択は個人ページで行う。日中の選択はサブエージェントと振り返りにも使う。照合と整理では別指定がなければ日中のモデルを使う。拡張を夜のセッションで読む場合も、Claude Code の組み込みの道具は渡さず、Pi のファイル操作の制限を保つ。
+- 個人ページとサブエージェントの仕事では、拡張が登録した利用可能な Opus と Sonnet の新しい 2 版ずつを選べる。日付つきの ID は含めない。日中・夜・サブエージェントの既定や、閉じていない仕事で明示した古い版も、利用できる間は[候補に残る](../../docs/sandbox-api.md#モデルの設定)。
+- bridge や Pi の更新で新しい版が登録されると、候補だけが替わる。既定や保存した選択は替わらない。起動時に対象の版が 1 つも登録されなければ runner がログに残す。
+- `models.json` で同じ provider を定義しない。配置の既定には bridge を指定せず、bridge の選択は個人ページで行う。日中の選択は夜の振り返りと、仕事ごとの指定も専用の既定もないサブエージェントにも使う。照合と整理では別指定がなければ日中のモデルを使う。拡張を夜のセッションで読む場合も、Claude Code の組み込みの道具は渡さず、Pi のファイル操作の制限を保つ。
 - 無効、入口や設定の欠落、読み込みエラーでは bridge を新規候補に出さない。有効にした配置で候補が出なければ、runner のログで `Claude bridge` を探す。ログは不足する設定名、入口の有無、読み込みや登録の失敗を示し、エラーの原文は載せない。個人ページでは他のモデルを選べる。選択済みの bridge が使えない場合と、使用中の枠切れ・認証失敗では、既定や日中のモデルで代用しない。
 - runner は既存の `result: failed` と `reason` で、日中・サブエージェントのターンや夜の段の失敗を backend に報告する。理由にはモデル ID と、認証失敗なら鍵の確認、枠切れなら待つか設定を変える、設定不備なら配置の確認、という区別を出す。一時的な 429 だけで利用枠切れとは断定しない。上流の生の応答や資格情報を理由・ログに写さない。オーナーには個人ページの[活動の記録と未確認の失敗の札](../../docs/ui-api.md#まだ見ていない失敗と見た)で知らせる。新しい push 通知や自動切り替えは加えない。
 
 ## X 検索（任意）
 
-`x-search` skill を含む sandbox image と、gated の背後で稼働する [xAI モードの llm-proxy](https://github.com/yuanying/llm-proxy) が必要である。`X_SEARCH_URL` はその HTTPS オリジン（`/v1` は付けない）、`X_SEARCH_MODEL` はそのログインで使える Grok のモデル ID にする。ホストは `sentinel.yaml` と `connectors/x-search.md` にも同じものを書く。`PENELOPE_IMAGE_SKILLS` で一覧を絞っているなら `x-search` を含める。
+`x-search` skill を含む sandbox image と、gated の背後で稼働する [xAI モードの llm-proxy](https://github.com/yuanying/llm-proxy) が必要である。`X_SEARCH_URL` はその HTTPS オリジン（`/v1` は付けない）、`X_SEARCH_MODEL` はそのログインで使える Grok のモデル ID にする。ホストは `sentinel.yaml` と `connectors/x-search.md` にも同じものを書く。
 
 `patches/statefulset.yaml` の例では、gated の `--serviceaccount-audience` を指定した projected token を Sentinel にだけ mount する。Sentinel が `X_SEARCH_TOKEN` のサロゲートをこの token に差し替える。gated の `NetworkRole` で `POST /v1/responses` を対象にし、Pod の ServiceAccount を `NetworkRoleBinding` と llm-proxy の `--allowed-subjects` の両方で許す。xAI のログインは llm-proxy が持ち、Pod には置かない。
 
@@ -312,7 +317,9 @@ X 検索を使わない場合は、`X_SEARCH_*` の環境変数、コネクタ�
 
 ## skill
 
-image の skill は設定しなければすべて一覧の対象になる。絞るには、配置の sandbox の環境変数 `PENELOPE_IMAGE_SKILLS` に載せる名前をカンマ区切りで書く（例: `goals,self-portrait`）。空の値なら image の skill は載らない。image にない名前は runner がログに出して飛ばす。一覧から外した skill のファイルも image に残る。
+既定の一覧に載る image の skill は共通のものだけである。絞るには、配置の sandbox の環境変数 `PENELOPE_IMAGE_SKILLS` に載せる名前をカンマ区切りで書く（例: `goals,self-portrait`）。空の値なら image の skill は載らない。image にない名前は runner がログに出して飛ばす。一覧から外した skill のファイルも image に残る。
+
+`disable-model-invocation: true` の skill は、名前を設定に含めても一覧に載らない。既存の配置では sandbox の image の版を上げる前に、使うサービスの[コネクタの文書](#コネクタの文書)に skill のパスを書き足す。
 
 init container `skills`（`base/init/skills.sh`）が置くオーナーの skill と、記憶の skill はこの設定では絞らない。同じ名前があれば、オーナー、記憶、image の順で先のものが一覧に載る（[docs/pod.md](../../docs/pod.md) の「volume」）。
 
@@ -355,6 +362,7 @@ init container `skills`（`base/init/skills.sh`）が置くオーナーの skill
 
 `penelope-connectors` に置くのは、その配置だけのこと（ホスト、token の環境変数、ワークスペース、宛先）である。`slackctl`・`sdctl`・`a2a` などの道具の使い方は image の skill にある。
 
+- サービスの使い方は、コネクタの本文から image の skill をパスで指す。Slack は `/opt/penelope/skills/slack/SKILL.md`、[GitHub](../../docs/sentinel-config.md#コネクタの文書) は `/opt/penelope/skills/github/SKILL.md`、X 検索は `/opt/penelope/skills/x-search/SKILL.md`、描画は `/opt/penelope/skills/sd-webui/SKILL.md`。
 - 文書の `hosts` は `sentinel.yaml` の登録の `name` と同じにし、鍵を差し替える登録はどれかの文書の `hosts` に入れる（[docs/sentinel-config.md](../../docs/sentinel-config.md) の「コネクタの文書」）。
 - `example/connectors/` にあるのは、Slack（`slack.md`）、A2A の相手（`agents.md`）、sd-webui（`sd-webui.md`）、X 検索（`x-search.md`）、モデル（`model.md`）、backend（`backend.md`。runner が使う。どの配置にも要る）。
 

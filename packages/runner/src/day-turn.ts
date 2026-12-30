@@ -6,6 +6,7 @@ import type { DeliveredEvent } from "@penelope/contract";
 
 import { AnswerReminder } from "./answer-reminder.ts";
 import { RequestContexts } from "./request-context.ts";
+import type { ToolLoop } from "./tool-loop.ts";
 
 type Input = DeliveredEvent[];
 type Replay = { turn: DayTurn; state: "preflight" | "deferred" | "closed" };
@@ -14,10 +15,10 @@ const submitting = new AsyncLocalStorage<Submission>();
 
 // Pi 1.10 runs inline input handlers after the owner's and memory's handlers.
 // Keep all async input handlers in the runner's inline extensions before this one.
-export const deferReplayOnSleep: ExtensionFactory = (pi) => {
+export const deferReplay: ExtensionFactory = (pi) => {
   pi.on("input", () => {
     const replay = submitting.getStore();
-    if (replay && "state" in replay && replay.state === "preflight" && replay.turn.sleepRequested) {
+    if (replay && "state" in replay && replay.state === "preflight" && replay.turn.deferring) {
       replay.state = "deferred";
       return { action: "handled" };
     }
@@ -37,7 +38,7 @@ export function trackDayInputs(session: AgentSession, day: () => DayTurn | undef
     agent[method] = (message) => {
       const queued = submitting.getStore();
       if (queued && "input" in queued && message.role === "user") {
-        if (queued.turn.sleepRequested) return;
+        if (queued.turn.deferring) return;
         queued.turn.waiting.set(message, queued.input);
       }
       enqueue(message);
@@ -54,6 +55,7 @@ export function trackDayInputs(session: AgentSession, day: () => DayTurn | undef
 
 export class DayTurn {
   private readonly session: AgentSession;
+  private readonly loop: ToolLoop;
   readonly seqs: number[] = [];
   readonly queued: Promise<void>[] = [];
   readonly answers = new AnswerReminder();
@@ -62,16 +64,21 @@ export class DayTurn {
   private readonly pending = new Set<Input>();
   private first: Input | undefined;
   private starting: Input[] = [];
-  sleepRequested = false;
+  private inputsDeferred = false;
 
-  constructor(session: AgentSession, events: Input) {
+  constructor(session: AgentSession, events: Input, loop: ToolLoop) {
     this.session = session;
+    this.loop = loop;
     this.first = events;
     this.receive(events);
   }
 
-  requestSleep(): void {
-    this.sleepRequested = true;
+  get deferring(): boolean {
+    return this.inputsDeferred || this.loop.reason !== undefined;
+  }
+
+  deferInputs(): void {
+    this.inputsDeferred = true;
     this.session.clearQueue();
   }
 
@@ -81,7 +88,7 @@ export class DayTurn {
   }
 
   async queue(input: Input, text: string, images?: ImageContent[]): Promise<void> {
-    if (this.sleepRequested) return;
+    if (this.deferring) return;
     const result = await submitting.run({ turn: this, input }, () => input.some((event) => event.delivery === "now")
       ? this.session.steer(text, images)
       : this.session.followUp(text, images));
@@ -122,6 +129,7 @@ export class DayTurn {
       const inputs = queued ? [queued] : this.starting;
       this.waiting.delete(message);
       this.starting = [];
+      if (inputs.length) this.loop.delivered();
       this.contexts.delivered(message, inputs);
       for (const input of inputs) {
         this.pending.delete(input);

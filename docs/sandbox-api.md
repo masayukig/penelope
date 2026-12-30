@@ -2,7 +2,7 @@
 
 sandbox の中の runner と道具が backend を呼ぶ口を決める。方針は
 [ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)・[ADR-0006](adr/0006-memory-kept-compatible-without-checks-committed-outside.md)・[ADR-0007](adr/0007-one-session-switched-nightly-with-a-one-turn-curator.md)・[ADR-0013](adr/0013-event-contents-in-sources-and-summaries-in-turns.md)・[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)・[ADR-0030](adr/0030-background-jobs-run-by-the-runner-and-their-end-as-an-event.md)・[ADR-0038](adr/0038-the-activity-record-kept-as-one-line-summaries-by-the-backend.md) にある。
-型は `packages/contract` の `src/sandbox.ts` が正である。サブエージェントの名前の形を確かめる関数は `src/agents.ts` にあり、runner と backend が同じものを使う。出来事の封筒と `/sources` は [events.md](events.md) にある。
+型は `packages/contract` の `src/sandbox.ts`・`src/settings.ts`・`src/usage.ts` が正である。サブエージェントの名前の形を確かめる関数は `src/agents.ts` にあり、runner と backend が同じものを使う。出来事の封筒と `/sources` は [events.md](events.md) にある。
 
 「未決」と書いた点は、実装の作業単位が決めて、この文書を直す。
 
@@ -21,7 +21,7 @@ sandbox の中の runner と道具が backend を呼ぶ口を決める。方針�
 - 同じ UID で動くエージェントを、backend と UI が見分けるための欄である。確かめはしない（sandbox の中の名乗り）。
 
 - サブエージェントは出来事を取らない。本体からサブエージェントへの頼みは runner の中で直接渡り、backend はサブエージェントの列を持たない（[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md)）。`agent` が `main` でない `GET /v1/events` は `400` で断る。
-- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口・`GET /v1/console` は `400` で断る。取り違えを防ぐためで、守りではない。
+- サブエージェントは Pi の基本ツール、`codemode`、シェルを使える。本体専用のツールは渡さない。`agent` が `main` でない場合、`house_reply` の途中経過は `400` で断る。同じく `agent` が `main` でない `POST /v1/a2a/replies`・`POST /v1/sleep`・`POST /v1/mood`・`POST /v1/job-events`・`POST /v1/usage`・`POST /v1/claude-limits`・予約の口（`GET`・`POST`・`DELETE`）・たんすとポーズの案の口・描き手の口・`GET /v1/console` は `400` で断る。取り違えを防ぐためで、守りではない。
 
 ## 口の一覧
 
@@ -44,6 +44,8 @@ sandbox の中では、`packages/sandbox-client` の `Backend` が、この表�
 | `GET /v1/console?agent=main` | コンソールの有無 |
 | `POST /v1/partials` | 書きかけ（コンソールを有効にした配置だけ） |
 | `POST /v1/turns/end` | ターンの終わり |
+| `POST /v1/usage` | モデルの使用量を知らせる（書き込みだけ） |
+| `POST /v1/claude-limits` | [Claude の枠](#claude-の枠)を知らせる（書き込みだけ） |
 | `POST /v1/memory/repairs` | 夜の移動に伴う記憶の参照の修正をコミット |
 | `POST /v1/agents` | サブエージェントの状態（起こした・閉じた） |
 | `GET /v1/schedules?agent=`・`POST /v1/schedules`・`DELETE /v1/schedules/<id>?agent=` | 予約 |
@@ -102,6 +104,7 @@ sandbox の中では、`packages/sandbox-client` の `Backend` が、この表�
 runner は、サブエージェントごとに `<Pi のディレクトリ>/sessions/agents/<名前>/` を作り（`PENELOPE_SUB_AGENTS` で場所を変えられる）、そこに記録 `agent.json` とセッションの記録のファイルを置く（[ADR-0022](adr/0022-sub-agents-run-by-the-runner-and-talk-only-to-the-main-agent.md) の「サブエージェントの寿命は、本体が閉じるまで」）。HOME の下なので永続する。
 
 - `agent.json` は、名前・目的・作業の場所・役割（選んだときだけ）・セッションの記録のファイル・状態（`running`・`waiting`・`closed`）・止まった回の数・走っている実行のターンの `turn_id`・backend がまだ受けていない知らせの並びを持つ。
+- 本体が指定した `model`・`thinking` だけを、`agent.json` の同名の欄に残す（[ADR-0149](adr/0149-choose-a-default-and-override-the-model-for-each-sub-agent.md)）。指定のない欄は省き、既定から補った値や Pi が調整した深さは書かない。古い記録も両方の指定がないものとして読める。続きで変更した指定は `running` と一緒に保存し、失敗・中断・再起動でも保つ。
 - `running`・`waiting` になった時刻を `since`（RFC 3339）に記録する。`waiting` の記録を復元するときは記録された `since` を使い、時刻が無ければ heartbeat の一覧に載せない。再起動で `running` から `waiting` に移すときは、その時点の時刻を記録する。
 - 閉じても、ディレクトリと作業の場所は消さない。名前が前のサブエージェントと重なるかは、このディレクトリがあるかで決める。
 - 止まったら、知らせを記録に足してから送る。backend が受けたら（`202`）記録から外す。受けなければ同じ `id` で送り直す（1 秒から倍にして 30 秒まで間を空ける）。runner が止まって送れなかった知らせは、次に立ち上がったときに記録から送る。
@@ -119,9 +122,31 @@ runner は、サブエージェントごとに `<Pi のディレクトリ>/sessi
 | `subagent_close` | その名前のサブエージェントがいない・閉じている |
 
 - `subagent_start` は、作業の場所を省けば `~/agents/<名前>/` を作る。相対の作業の場所は HOME から引く。`default.md` が無い・読めないときは、固定の文だけで起こし、そのことを結果の文に添える。
-- `subagent_start` と `subagent_send` は、実行を始めたところで返る。
-- `subagent_list` は、閉じていないサブエージェントの `name`・`state`（`running` か `waiting`）・`purpose`・`cwd` の JSON の配列を返す。
+- `subagent_start` は `{name, purpose, prompt, role?, cwd?, model?, thinking?}`、`subagent_send` は `{name, text, model?, thinking?}` を受ける。どちらも実行を始めたところで返る。役割のファイルからモデルと思考の深さは読まない。
+- `model` は `<provider>/<model>`（最初の `/` で区切る）、`thinking` は契約の `ThinkingLevel`。候補にないモデルや定義にない深さを渡したら、理由と選べる候補をツールのエラーで返す。起こす前に断った名前は使える。続きなら前の指定と文脈を変えない。定義にある深さがそのモデルでは使えない場合は、どちらのツールでも受けて Pi に調整を任せる。
+- `subagent_send` では省いた欄の指定を保つ。欄に `null` を渡すとその指定を外す。例えば、前に両方を指定した相手に `model` だけ渡すと深さの指定は残る。`thinking: null` も渡すと深さは既定に従う。両方を `null` にすれば、同じ文脈で両方とも既定に戻せる。
+- `subagent_models` は引数なしで `{models, default}` を JSON で返す。`models` は下記の候補と単価。`default` は本体が何も指定しないときの組 `{model, thinking}`。モデルを決められなければ `null` とする。
+- `subagent_list` は引数なしで、閉じていない相手ごとの `{name, state, purpose, cwd, model, thinking}` の JSON の配列を返す。`running` なら実行中の組、`waiting` なら今そのまま続きを送った場合の組を示す。まだ決まらない欄は `null`。どちらのツールでも、深さは Pi の調整前、仮想モデルは振り分け前の名前を示す。候補から消えた指定も別のモデル名に置き換えない。
 - `subagent_close` は、走っていれば実行を取り消してから閉じる。取り消した実行の知らせは送らない（ターンの終わりは送る）。
+
+#### サブエージェントのモデルの決め方
+
+候補は `TurnModels` がオーナーに[報告する一覧](#モデルの設定)と同じである。道具専用の絞り込みは設けない。
+`subagent_models` が返す `models` の各行は `AvailableModel`（`provider`・`id`・`name`・`context_window`・`thinking_levels`）に `usd_per_million` を加えたもの。鍵・接続先は含めない。
+
+- `usd_per_million` は 100 万トークン当たりの基本単価 `{input, output, cache_read, cache_write}`（米ドル）。Pi のモデルの `cost` から取り、Claude bridge だけは[使用量](#使用量)と同じく Pi 同梱の Anthropic の同じ ID から取る。単価が分からない場合と 4 種とも 0 の場合は `null`（単価なし）。長い入力などの割増や請求額は表さない。単価は runner 内だけで返し、backend への候補の報告には足さない。
+- オーナーの拡張の仮想モデルも、候補にあればその `provider` と `id` で選ぶ。Pi の `createVirtualModel` は窓を省くと 0 にするため、既存の候補の検査（backend の `modelOf`）を通すには正の整数の `contextWindow` が要る。`keepingRegisteredVirtualModels` が本体の登録を保つので、振り分けはその登録に任せる。振り分け先は固定しない。使用量は選択名から作らず、従来どおり Pi の返事に残った実際のモデルで `sub_agent` に数える。文脈の要約は `compaction` のままである。
+
+runner はサブエージェントの各ターンの前に次の順で決める。
+
+1. [モデルの設定](#モデルの設定)を読み、`sub_agent_selection` があればそれを既定にする。未保存なら日中の組を使う。日中も未保存なら本体の既定を使う。再開したセッションに残る前のターンの組を既定にしない。
+2. 保存したサブエージェントのモデルが候補から消えたら、夜の保存設定と同じくログに残し、深さも含めて日中の組に戻す。Claude bridge は例外で、使えなくても組を置き換えない。
+3. 本体が指定した欄だけを上書きする。モデルだけの指定なら既定の深さ、深さだけなら既定のモデルを使う。既定の bridge が利用できなくても、本体が別のモデルを指定していればその指定を使う。
+4. 決まったモデルが使えることを確かめ、同じセッションに適用する。Claude bridge は `TurnModels.offered` が通す登録に限り、実行するセッションでも使えることを確かめる。小さい窓への切り替えでは[モデルの設定](#モデルの設定)と同じ条件で圧縮を試みる。終わったターンの畳み込みはしない。
+
+本体がモデルを指定せず、サブエージェント用にも日中にも保存した組がなく、本体の既定のモデルが候補にないときだけは、本体と同じくセッションのモデルを替えずに実行する。思考の深さだけの指定も効く。使うはずの Claude bridge が利用できない場合は除く。
+
+受け付けたモデルが後から候補を外れた場合（以前の指定を保って続きを送った場合も含む）や、使うはずの bridge が使えない場合は、別のモデルで実行しない。ターンの終わりを `result: "failed"` で報告し、[サブエージェントの知らせ](#サブエージェントの知らせ)の `reason: "failed"` と `text` で本体に知らせる。理由にはモデル名を含め、鍵や bridge の応答本文は出さない。`waiting` に戻り、別の指定で続きを受けられる。
 
 ## 裏の仕事の終わり
 
@@ -330,6 +355,87 @@ Next: job_start {"command":"ask-agent 'helper' '--task' 'task-123' '<answer>'"}
 - 本体のターンが Pod ごと落ちて終わりを送れなかったときは送り直さない。backend は、同じエージェントの次のターンの `turn_start` を受けたとき、終わりの無い前のターンを `stopped` にする。
 - 記録に残せなかったとき（backend の中の誤り）も、ターンの終わりは断らない。
 
+### ツールの繰り返しでターンを終えるとき
+
+> [ADR-0153](adr/0153-stop-tool-loops-for-marked-models.md) で決定。
+
+[印の付いたモデル](#日中のシステムプロンプトの補強)で始めたターンでは、runner は次のように呼び出しを断る。
+
+- `reply`・`dm`・`reply_to_agent` は同じ呼び出しが連続した 3 回目、それ以外は 5 回目に実行せず、理由を返す。その次も同じなら実行せずターンを終える。別の呼び出しが入れば連続は数え直す。
+- 送信 3 種を合わせて 21 回目も断る。他の仕事を挟んでも、次に送信を試みたら実行せずターンを終える。新しい出来事をモデルに渡すと、連続も合計も数え直す。
+- 日中は 199 回目の応答が確定したら、そのターンにはもう出来事を渡さない。待っている割り込みや続きも `seqs` と ack から外し、再配送を受ける。
+- ターン全体でモデルの応答が 200 回に達したら、その応答のツールを一つも実行せずに終える。念押しや畳む前の問いかけへの応答も含む。
+
+断っただけでは失敗にならない。歯止めでターンを終えたら、`stopped` ではなく `result: "failed"` とし、`reason` に上限の種類と回数を 1 行で残す。引数や本文は含めない。送信の念押しも畳む前の問いかけも追加しない。
+
+- 日中は処理済みの出来事を `seqs` に載せ、ターンの終了を報告してから ack する。まだ待っている入力と作りかけの入力は `seqs` に載せず、ack もしない。[再配送](#出来事を取る)で受け取る。
+- [サブエージェントの知らせ](#サブエージェントの知らせ)では `reason: "failed"` とし、`text` に同じ理由を入れる。サブエージェントは `waiting` に戻る。
+- 夜はその段を `failed` として理由を残し、後の段を続ける。制御の出来事は従来どおり、セッションの切り替えとその報告が済んだら ack する。
+
+## 使用量
+
+runner は [ADR-0148](adr/0148-show-daily-model-usage-and-estimated-cost-on-the-personal-page.md) の使用量を `POST /v1/usage` で知らせる。ターンの終わりの `context` とは別で、読み取り・保存・送信の成否をターンの終了、記憶のコミット、出来事の `ack` の条件にしない。
+
+### どこから読むか
+
+- runner は起動時に読み始め、以後は一定の間隔を空けて裏で同じ処理を繰り返す。対象は Pi のセッションの JSONL だけ。リンクをたどらない。大きなファイルも少しずつ読み、長い行の解析で会話の event loop を塞がない。
+- ファイルごとに前回読み終えた位置から、改行で終わった行までを読む。位置が無ければ先頭から読む。これが過去の取り込みにもなる。壊れた行は飛ばす。読めないファイルは位置を進めずに飛ばし、ほかを続ける。
+- 保存した位置がファイルの長さを超えるか、先頭以外で直前の 1 バイトが改行でなければ、そのファイルの末尾に位置を移し、件数だけをログに残す。Pi が古い版のセッションを書き直す途中で読むと、書き直した行を重複して数えることがある。
+- `message` の `assistant` と `toolResult`、独立した `usage`、`compaction` の各行に残る `usage` を一度ずつ数える。失敗・中断や再試行前の返事も含む。使用量が無い行や値の不正な行は送らない。文脈の編集や `tokensBefore` は足さない。`memory-eval.ts` はメモリ上のセッションなので対象外。
+- 道具の中で呼んだモデル（codemode の分類器や画像生成など）は `toolResult` の `usage` だけを数える。使いみちはその行の場所と区間で決め、額は記録の 4 種を使う（すべてちょうど 0 なら `null`）。
+
+| `purpose` | 判定（上から優先） |
+| --- | --- |
+| `compaction` | どのファイルでも `compaction` の行 |
+| `sub_agent` | `subAgentDir` の名前ごとのディレクトリ |
+| `night` | `sessionDir` の下の `verifier`・`curator` と、本体の振り返りの区間 |
+| `turn` | それ以外の本体（`sessionDir` 直下）。振り返りの印の無い過去の分も含む |
+
+本体では `Night.run` がセッションに残す `custom` 行（`customType: "penelope:night-reflection"`）の `data: true` から `false` までが振り返り。終了は `finally` で記す。切り替えに失敗して同じファイルが続いても、次の開始の印までは日中で、夜をやり直せば別の区間になる。閉じないまま runner が落ちた区間は、`memoryReads` と同じく次の印まで続く。
+
+### 報告する値
+
+通常の sandbox の認証で `{agent: "main", report_id, entries}`（`UsageReportRequest`）を送る。サブエージェントの分も runner がまとめる。`report_id` は報告ごとに一度だけ作る UUID（`isUuid`）。`entries` は次の欄だけを持つ `UsageSample` を 1〜100 件とする。
+
+| 欄 | 値 |
+| --- | --- |
+| `ended_at` | 使用量を記録した行の外側の `timestamp`（RFC 3339、`isRfc3339Instant`）。要求の開始時刻や報告時刻ではない |
+| `model` | `provider/model` または `unknown`。`unknown` はそのまま受ける。`provider/model` は最初の `/` の両側が空でなく、改行・制御文字・前後の空白は不可。全体で 512 UTF-16 コード単位まで。モデル欄の無い要約は直前の `model_change` か返事から取る。道具の結果などで記録からモデルを一つに特定できなければ `unknown` |
+| `purpose` | 上の表の使いみち |
+| `tokens` | `{input, output, cache_read, cache_write}`（`UsageKinds`）。各値は 0 以上の安全な整数で、和は正の安全な整数 |
+| `usd` | 同じ 4 欄のドル額（0 以上の有限数）。単価なしは全体を `null` にする |
+
+- Pi の `usage` と `usage.cost` の `input`・`output`・`cacheRead`・`cacheWrite` を写す。`reasoning` は出力の一部。額は丸めず、4 種ともちょうど 0 か内訳が無ければ `null`。OpenRouter などで `totalFromProvider` が真でも、請求額で上書きされた `cost.total` は使わない。
+- `claude-bridge/<id>` だけは登録単価が 0 なので、行を読むときに `@earendil-works/pi-ai/providers/all` の `getBuiltinModels("anthropic").find(m => m.id === id)` で同梱のモデルを引く。同じ ID が無いか単価が 4 種とも 0 なら `null`。それ以外はそのモデルと `cost` ごと複製した `usage` を `@earendil-works/pi-ai` の `calculateCost` に渡し、4 種の額を使う。報告のモデル名、bridge の登録単価、Pi の記録は変えない。
+
+### 読み取り位置と再送
+
+1. 使用量のために永続 HOME に残すのは、ファイルごとの読み取り位置と送信中の報告 1 件だけ。次に読むバイト位置と一緒に、振り返りの区間の中かどうかと直前のモデルを残す。送る値が無い範囲は報告せず位置だけ進める。
+2. 初回の送信前に、報告 ID・中身・受領後に進める位置を一緒に保存する。送るのは報告の欄だけで、位置や元の行は送らない。backend は[日計・計測開始後の累計・報告 ID を一緒に保存](backend.md#使用量)して `204` を返す。受領済みの ID が残っていれば日計にも累計にも加算しない。不正な要求は全体を `400` で断り、保存できなければ `500` を返す。
+3. `204` なら位置を進めて報告を消す。この 2 つは一緒に確定する。`400` でも同様に進めて捨て、件数だけをログに残す。それ以外の失敗では間隔を空け、再起動後も同じ ID・同じ中身で送り直す。確定するまで次の報告は作らない。
+
+会話の内容は送らず、使用量の状態にも残さない。ログは件数だけとし、ファイル名、行、エラーの原文、要求・応答の body は出さない。
+
+## Claude の枠
+
+[ADR-0150](adr/0150-expose-model-usage-totals-and-claude-limits-in-metrics.md) の枠は、使用量の報告とは別に、通常の sandbox の認証で `POST /v1/claude-limits` に 1 枠ずつ送る。応答ごとに片方だけ届く場合もある。要求は次の 5 欄だけを持つ `ClaudeLimitReportRequest` とする。
+
+| 欄 | 値 |
+| --- | --- |
+| `agent` | `main`。サブエージェントと夜の係の分も runner が本体として送る |
+| `window` | `5h`（5 時間）または `7d`（週） |
+| `observed_at` | runner が応答を観測した時刻。送信時刻ではない |
+| `utilization` | 使用済みの割合（0 以上 1 以下の有限数）。百分率ではない |
+| `reset_at` | その枠のリセット時刻。`observed_at` より後で、そこから枠の長さに 5 分を足した時間以内。時計のずれと秒の丸めを見込む |
+
+- `packages/runner/src/pi.ts` の `openSession` で、bridge を読むときに runner の拡張を `extensionFactories` に加える。本体（振り返りを含む）・サブエージェント・照合係・整理係がここを通る。本体の `setup.extensions` だけに加えると、サブエージェントと夜の係では空の配列に替わる。記憶の評価用のセッションでは bridge を読まない。
+- `pi-claude-bridge` が `rate_limit_event` の情報をヘッダに組み直して `onResponse` に渡し、Pi が `after_provider_response` を発する。イベント自体に provider はない。`ctx.model?.provider` が `claude-bridge` のときだけ、同じ応答の `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset}` の組を枠ごとに読む。`reset` は Unix 秒の正の安全な整数。両時刻は UTC の RFC 3339（`Z`）にして送る。
+- runner は `utilization` の 0 以上 1 以下をそのまま送り、1 を超えて 1.5 以下なら枠を使い切った値として 1 に丸める。1.5 を超えたら単位が違うとみなして送らない。負数や有限でない値も送らない。丸めるのは runner だけで、backend は 0〜1 の範囲を外れた要求を断る。
+- 空文字や数でない値を 0 として扱わない。一方が欠けた組、不正な組、期限切れの組は送らない。他の応答の値と組み合わせず、もう一つの枠の報告は妨げない。ヘッダ一式、アカウント ID、会話、鍵は送らず、ログにも残さない。
+- backend も各欄と時刻の範囲を検査する。`observed_at` が受領時刻より未来の要求を含め、不正な要求は `400`、認証失敗は `401` とし、値を変えない。正しい要求には、以下の理由で無視したときも `204` を返す。
+- 受領時刻が `reset_at` 以降なら無視する。それ以外は同じ `window` の `observed_at` だけで新旧を決める。時刻は瞬間で比べ、同時刻か古い報告は無視する。初回か、より新しい観測なら、`reset_at` が前回より早くても[使用率とリセット時刻](backend.md#使用量と-claude-の枠)を対で更新する。
+- Pi は拡張の処理を待つので、拡張は送信の完了を待たずに戻る。送信には期限を設け、失敗を受け止めて捨てる。永続 HOME に残さず、再送しない。観測や送信ができなくても、モデルの応答処理、ターンの終了、記憶のコミット、出来事の受け取りと `ack` は続ける。
+
 ## 予約
 
 - 予約は、cron の式か 1 回の時刻（RFC 3339）のどちらか一方と、理由（`reason`）を持つ。
@@ -352,6 +458,83 @@ Next: job_start {"command":"ask-agent 'helper' '--task' 'task-123' '<answer>'"}
 | `PENELOPE_REVIEW_TOPIC_MAX_BYTES` | 100000 バイト | 週の棚卸しで本文まで見直すトピックの合計の目安（正の整数）。最優先の 1 ファイルが超えるときは単独で対象にする |
 
 - `PURPOSE.md` は、配置ごとに何を知っているべきか、どの問いに答えられるべきかを書いた任意のファイルである。オーナーの同意を得て書く。知識は既存のトピックに書き、専用の階層は設けない。日中と夜の係に共通する記憶の説明では、変わりうる事実に時点と確認の根拠を添えることを伝える（[ADR-0049](adr/0049-grow-memory-around-an-instance-purpose.md)）。トピックは今わかっていることを残す場所で、何をいつ確かめたかの日ごとの記録は `diary/` に置く（[ADR-0059](adr/0059-keep-topics-current-and-review-large-topics-first.md)）。
+
+## 最近の出来事と習慣
+
+[ADR-0154](adr/0154-carry-recent-events-and-routines-into-the-main-session.md) の仕様。runner の `PENELOPE_RECENT_MEMORY` は `on` と `off` の二択。未指定は `off`、それ以外の値は設定エラーとする。`on` で要約の作成と展開の両方を有効にする。無効なら要約の段も結果の欄も増やさず、振り返り、照合係、本体のプロンプトにも文を足さない。作ったファイルは消さない。
+
+### 期間とファイル
+
+runner が sandbox の `TZ`（未指定は UTC）で日付を決める。`dayIn`（`packages/contract/src/time.ts`）で時刻を日付にしてから暦日で数える。24 時間ずつ引かない。
+
+- 夜の仕事の「今日」は眠りを求めた時刻、つまり制御イベントの `occurred_at` の日。夜の途中で日付が変わっても、同じイベントをやり直しても動かさない。`Sleep.beginSleep`（`packages/backend/src/sleep.ts`）はこの時刻を毎回入れるが、`review_date` は棚卸しの夜にしか入れない。
+- プロンプトの「今日」は本体のセッションを開く時刻の日。起床予定日でも、最後の日記の日でもない。開き直すときもその時点で選び直す。
+
+| 欄の順と英語の見出し | `/memory/recent/` からの相対パス | 期間 | 目安 |
+| --- | --- | --- | ---: |
+| 1. Routines | `routines.md` | いつものこと | 800 字 |
+| 2. Recent days | `days/YYYY-MM-DD.md` | 今日とその前の 6 日 | 各 300 字 |
+| 3. Completed weeks | `weeks/YYYY-MM-DD.md` | 今日より前に日曜を終えた直近 4 週。ファイル名は月曜の日付 | 各 400 字 |
+| 4. Earlier history | `history.md` | 直近 4 週より前の週をまとめた「これまで」 | 1,000 字 |
+
+たとえば 2027-01-03（日）に眠りを求め、01-04（月）に開く場合、夜は 01-03 の日記までを扱う。開いたときの日の欄は 12-29 から 01-04、週の欄は 12-07、12-14、12-21、12-28 に始まる週。年をまたぐ最後の週も `weeks/2026-12-28.md` の 1 ファイルである。眠りを求めた日を基準にすると、この週はまだ終わっていない。ファイルがなければ次の夜に補い、開くときに古い週を繰り上げない。
+
+### 日中の本体に渡す写し
+
+`Runner.openMainSession`（`packages/runner/src/runner.ts`）で、従来の 4 ファイルに続けて表の順に入れる。日と週はそれぞれ新しい順。パス、週なら開始日と終了日を示し、本文は翻訳も要約もしない。空の欄は省く。「いつものこと」の本文があればその欄にだけ次の文を添える。
+
+> These are your usual routines, not firsts or special occasions.
+
+- `systemPrompt`（`packages/runner/src/prompts.ts`）の「4 ファイルだけ」という説明と、眠りの段の説明も有効時に合わせる。“At session start, your memory also includes available summaries of your routines, recent days, completed weeks and earlier history.” と説明する。眠りの説明には “After the curator finishes, the summarizer uses your diary to update your recent memories.” と加える。起動時の写しはターンごとに読み直さない。日中の編集後に最新の本文があるのはファイルの方である。
+- 期間内の既存の通常ファイルだけを読む。リンクをたどらない。欠けた日や週は詰めず、読めないものだけを省く。1 ファイルが `PENELOPE_PROMPT_FILE_MAX_BYTES` を超えたら、従来と同じくパス、バイト数と上限だけを示す。
+- 4 欄の本文の合計の目安は別に 16,384 バイト。超えても切らず、欄を落とさず、要約係に合計と目安を伝える。既存の `PROMPT_FILES`、`PENELOPE_PROMPT_LAYER_TARGET_BYTES`、整理係の超過判定には加えない。
+- モデルの印によらず本体だけに入れる。振り返りはそのセッションを使う。サブエージェントと、別のセッションで動く夜の係には 4 欄を展開しない。
+
+### 一晩の仕事
+
+振り返りの目的に “A brief note about what went on as usual today helps your next session recognize your routines.”、照合係の書き漏らしに “Missing details include ordinary parts of daily life.” を加える。振り返りには、現在の現地時刻と、日付をまたいで眠るときも出来事が起きた日の日記に書くことを伝える。整理の後に要約係が続くことも伝える。
+
+`Night.run`（`packages/runner/src/night.ts`）で、整理と参照の修正が済み、照合と整理の成否が決まってから計画する。照合が `done` でなければ段を `skipped` とし、要約の基準を進めない。整理の失敗だけでは見送らない。棚卸しの日程とは独立に、眠りのたびに次の順で行う。
+
+1. 日は最大 7 件。直近 7 日のうち、日記があり要約がない日と、日記が変わった日を新しい順に選ぶ。余れば、以前作った日で日記が変わった分も新しい順に直す。同日に 2 回眠ったら追記などで内容が変わった場合だけ同じファイルを作り直す。
+2. 週は直近 4 週の不足と変更を新しい順に最大 4 件。最初の夜の後は、それより前の不足と変更も新しい順に最大 2 件。古い週は日記のある限りさかのぼり、要約を残す。日も週も該当期間の**日記そのもの**を渡す。欠けた日は推測せず、日記が 1 日分もなければ作らない。後から日記が加われば対象になる。
+3. 「いつものこと」は毎晩見直し、最大 1 件。最初は直近 7 日の日記から始める。以後は今の本文と今日の日記を照らし、直近 7 日に未処理の日記があれば併せて渡す。新しい材料がなければそのままにする。日記に出ないことを中止とみなさず、最後に確かめた日を残す。中止や変化が分かれば過去形にする。長く確かめられない習慣は外す。
+4. 「これまで」は最初の夜には作らない。以後は最大 1 件。今の本文に、直近 4 週より前の週の要約で未反映または変更のあるものを新しい順に最大 4 週分、日付つきで渡す。古い週を新しい状態と取り違えず、残すべき過去の習慣もここで拾う。日記が変わって作り直しを待つ週は使わない。
+
+最大は初回 12 ターン、以後 15 ターン。初回は要約を初めて計画した眠りの `seq` で決める。計画しただけで失敗した仕事も上限に数える。上限まで埋めるために同じものを作り直さない。材料は日記と表の要約だけで、会話、セッションの記録、`/sources`、トピックは使わない。
+
+### 直しと再試行
+
+runner は `current.json` の任意の `recentMemory` に初回の `seq` と、出力ごとに処理済みの材料の指紋、係が書いた本文の指紋、「直された」印を持つ。本文は保存しない。`memorySnapshot`（`packages/runner/src/night-memory.ts`）と同じく、相対パスと内容の SHA-256 で比べる。
+
+- 出力がなければ不足。材料は追加・変更・削除を区別する。全て消えても本文を自動削除しない。
+- 係の道具は、書く前の本文の指紋（なければ無し）と書く予定の本文の指紋を、公開前に未完了の仕事として保存する。保存できなければ公開しない。本文は同じディレクトリの一時ファイルに最後まで書いてから公開する。
+- 未完了の仕事で、今の本文が書く予定の指紋と一致すれば公開済み、書く前の指紋と一致すれば未公開とみなす。書く前も今も本文がなければ未公開とする。どちらも日記が変わっていなくても元の材料から作り直す。「変更なし」では成功にしない。失敗した週は成功するまで「これまで」に渡さない。
+- 今の本文がどちらの指紋とも違えば、オーナーか本人の直しとして印を付ける。未完了の仕事がなく、今の本文が係の最後の書き込みと違うか、既存の本文に係の指紋がないときも同じ。印はその後の更新が成功しても消さない。
+- 仕事が成功したときだけ、読み始めた材料を処理済みにする。「変更なし」なら材料だけを進める。照合・整理の基準とは分ける。
+
+印のない日と週は、日記が変わったら今の本文を使わず日記から作り直す。「いつものこと」と「これまで」、および印のある日と週は今の本文を起点にする。ただし失敗作は起点にせず、起点が必要なら Git から失敗前の本文を読む。書き込んで失敗する夜が続いても、途中で人の直しがなければ最初の失敗前の本文を使う。初めて作る場合は材料だけを使う。
+
+印があり起点の本文がある出力には 4 欄とも毎回 “The current text has been corrected. It takes precedence over older accounts in the source material.” と添える。直しの後の日記にある新しい事実だけを反映する。
+
+| 例 | 次の仕事 |
+| --- | --- |
+| 週の要約を書いた後にターンが失敗。日記は同じ | 同じ日記から作り直す。「変更なし」は失敗 |
+| その間にオーナーが週の要約を編集 | 失敗作ではなく、直された本文を起点にする |
+| 「これまで」の A を B に訂正し、係が新事実 C を追加。次に古い週の A が届く | B と C を残す |
+
+### 係に渡す道具
+
+- runner が出力パス、期間、材料のパス、分量の目安と目的を指定する。要約係には “Your summaries preserve how the days felt and words that stayed with the resident, as well as what happened.” と伝える。仕事ごとに新しい 1 ターンのセッションを開き、照合係・整理係と同じ夜のモデルと思考の深さを使う。`sessionDir/summarizer` の使用量は `night` に数える。
+- `openSession`（`packages/runner/src/pi.ts`）の `fileOnly` で標準の道具を外す。`nightTools`（`packages/runner/src/night-tools.ts`）は出力先を限定しないのでそのまま渡さない。指定した材料と出力だけを読めるようにし、出力 1 ファイルだけに直接書ける道具を渡す。親を含むシンボリックリンク、複数のハードリンクを持つファイル、通常ファイルでないものは拒む。
+- 道具は書く直前に出力先を確かめる。読み始めた本文と違う場合や、新規のはずのファイルが既にある場合は書き込みを断り、その仕事を失敗にする。オーナーの保存も未コミットの差があれば断る。起点の本文がない日・週と未完了の仕事の再試行には書き込みが要る。それ以外も、書き込みか「変更なし」の明示がなければ失敗とする。
+- 専用の `recent/` は無効に戻しても整理対象にしない。照合・整理の変更一覧、見取り図とリンク、棚卸しのトピック、`INDEX.md` の収録対象、`repairMemoryReferences`（`packages/runner/src/memory-moves.ts`）の走査から外す。照合係と整理係の道具でも検索・一覧から外し、読み書き、移動元と移動先、削除を許さない。これは夜の係の範囲であり、本人の編集や通常のコミットを拒む規則ではない。
+
+### 要約のターンと段の結果
+
+- `POST /v1/turns/end` の `night.stage` に `summarizer` を足す。仕事ごとに `agent: "main"`、同じ夜の `seq`、別々の `turn_id` で知らせる。
+- `POST /v1/sessions/rotated` の `stages` に任意の `summarizer: {result, reason?, turns}` を足す。`turns` は試みた順の `NightTurnReport` の配列（最大 15 件）。各件は `done` か `failed` で、中断も `failed` とする。ターンに至らない失敗は `turn_id` を省く。本文は段の結果や理由に含めない。
+- 仕事がなければ `done` と空配列、照合による見送りは `skipped` と空配列。計画の失敗か 1 件でも仕事の失敗があれば `failed` と理由の 1 行、それ以外は `done`。残りの独立した仕事と新しいセッションの開始は試みる。知らせだけの再送、開始に失敗したときの渡し直しと ack は下の「セッションの切り替えの知らせ」と同じ。
 
 ## 眠りを求める
 
@@ -487,11 +670,13 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## モデルの設定
 
-- `GET /v1/model-settings?agent=main` は保存設定だけを `200` と `{selection, night_selection}` で返す。`night_selection` は夜の照合係と整理係の組。保存設定がなければそれぞれ `null`。sandbox の通常の認証が必要で、候補一覧・既定値・報告の期限・保存設定は変更しない。[記憶評価 CLI](memory-eval.md) はこの口で日中のモデル設定を読む。評価の問いや結果はこの API を通らない。
+- `GET /v1/model-settings?agent=main` は保存設定だけを `200` と `{selection, night_selection, sub_agent_selection}`（`ModelSelectionResponse`）で返す。`night_selection` は夜の照合係と整理係の組、`sub_agent_selection` はサブエージェント用の組。保存設定がなければそれぞれ `null`。sandbox の通常の認証が必要で、候補一覧・既定値・報告の期限・保存設定は変更しない。[記憶評価 CLI](memory-eval.md) はこの口で日中のモデル設定を読む。評価の問いや結果はこの API を通らない。
 - `PUT /v1/model-settings` は `{agent: "main", models, default, night_default}`（候補と既定の型は [UI 向けの API の仕様](ui-api.md) の「設定」）。夜の既定がなければ `night_default` に `null` を送る。名前・ID・コンテキスト・思考の深さだけを送る。鍵や接続先は送らない。Pi の `ModelRuntime.getAvailable` が認証を確認した一覧を使う。
-- backend は一覧をメモリに置き、最後の報告から 2 分で期限切れにする。応答は `200` と `{selection, night_selection}`。sandbox からの要求はオーナーの設定を書き換えない。
-- runner は起動後の poll と各ターンの前に報告し、各ターンの開始時点の設定をセッションに適用する。夜の照合係と整理係には夜の組を使い、決め方は [Kubernetes 配置の手引き「モデルの設定」](../deploy/kubernetes/README.md#モデルの設定) のとおり。通信に失敗したらログに残し、最後に読めた設定を使う。まだ読めていなければ既定のままにする。
-- [Claude bridge](../deploy/kubernetes/README.md#claude-bridge任意) を有効にして認証の設定が揃った配置では、所定の候補のうち拡張が登録したモデルだけを報告する。選択済みの bridge モデルが使えないときは、別のモデルで代用せず、該当のターンや夜の段を失敗として報告する。API の形は他のモデルと同じである。
+- backend は一覧をメモリに置き、最後の報告から 2 分で期限切れにする。`200` で `GET` と同じ `ModelSelectionResponse` を返す。sandbox からの要求はオーナーの設定を書き換えない。
+- runner は起動後の poll と各ターンの前に報告し、各ターンの開始時点の設定をセッションに適用する。本体と夜の振り返りには日中の組を、サブエージェントには[本体の指定と既定から決めた組](#サブエージェントのモデルの決め方)を使う。夜の照合係と整理係には夜の組を使い、決め方は [Kubernetes 配置の手引き「モデルの設定」](../deploy/kubernetes/README.md#モデルの設定) のとおり。通信に失敗したらログに残し、最後に読めた設定を使う。まだ読めていなければ既定のままにする。
+- [Claude bridge](../deploy/kubernetes/README.md#claude-bridge任意) が使える配置では、拡張が登録した利用可能なモデルのうち、ID 全体が `claude-opus-<major>-<minor>` か `claude-sonnet-<major>-<minor>` のものだけを比べる。系列ごとに `major`、次に `minor` を十進整数として比べ、新しい 2 版までを報告する（[ADR-0152](adr/0152-offer-the-two-newest-opus-and-sonnet-versions-and-keep-selections.md)）。
+- 比べた版のうち、オーナーが保存した 3 組と、閉じていないサブエージェントの仕事ごとの指定にある版も報告する。runner は仕事を復元し、報告前に `GET /v1/model-settings` で保存設定を読む。再起動直後の最初の報告にも選択中の版が入る。
+- 拡張が登録しなくなった版は候補から外すが、設定や指定は消さない。選択済みの bridge モデルが使えないときは、別のモデルで代用せず、該当のターンや夜の段を失敗として報告する。API の形は他のモデルと同じである。
   選択済みの bridge が使えずモデル要求に進めなかったターンでは、同じ出来事で失敗を繰り返さないよう、出来事をセッションに入れず、失敗を報告してから ack する。
 - モデルを替えるとき、新しいコンテキストから最大出力分を引いた大きさを既存の履歴の見積もりが超えるなら、切り替え前に Pi で compaction を試みる。失敗をログに残し、切り替えそのものは止めない。通常の自動 compaction は Pi に任せる。
 
@@ -500,6 +685,7 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 - Pi の `models.json` の `providers.<provider>.models[].promptGuidance` に `true` を指定すると、該当モデルを使う日中の本体ターンに補強を加える。`false` または省略では共通ベースのみを使う。runner は起動時に印を読み、真偽値以外はエラーにする。
 - Web UI でモデルを替えると、切り替え先を使う最初のターンから補強の有無が変わる。印はモデル選択には影響しない。同じモデルの日中ターンでは補強の内容は変わらない。
 - サブエージェントや夜のターンには補強を加えない。本体セッションを使う夜の振り返りも対象外。
+- [ツールの繰り返しの歯止め](#ツールの繰り返しでターンを終えるとき)には、日中の本体だけでなく、夜の各ターンとサブエージェントにも同じ印を使う。最初の要求先の provider とモデル ID で判定し、仮想モデルなら最初の振り分け先を見る。判定はターンの途中で変えない。印がない場合と Claude bridge は対象外。
 
 ### 終わったターンの畳み込み
 
@@ -525,4 +711,4 @@ runner は本体にだけ `sleep` ツールを渡す。ツールは受け付け�
 
 ## 状態コード
 
-成功で body の無いもの（ack・途中経過・書きかけ・ターンの終わり・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。
+成功で body の無いもの（ack・途中経過・書きかけ・ターンの終わり・使用量・記憶の参照の修正コミット・サブエージェントの状態・切り替えの知らせ）は `204`、形が違えば `400`、認証が通らなければ `401`、口の無い道は `404`、道はあるが method が違えば `405`、body が上限（16 MiB。A2A の返事は 32 MiB、試し描きの報告は 34 MiB）より大きければ `413`。backend が本物の token を設定されていなければ、すべての要求を `401` で断る。

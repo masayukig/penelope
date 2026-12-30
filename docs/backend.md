@@ -82,7 +82,9 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 
 [ADR-0072](adr/0072-number-only-metrics-and-backups-after-sleep.md) に従い、`PENELOPE_METRICS_LISTEN` の `GET /metrics` にだけ Prometheus text 形式（0.0.4）で応答する。認証はしない。UI 向けの待ち受けにはこのパスを置かず、metrics の待ち受けを Ingress に載せない。
 
-すべて gauge である。値は数で、ラベルは下の固定値だけである。気分の文、会話、記憶、出来事の中身は出さない。
+Pod のこのポートに届く者と住人自身の sandbox（loopback）から読める。収集先の Prometheus を読める者も同じ値とラベルを読める。気分の文、会話、記憶、出来事の中身、鍵、アカウント ID は出さない。住人の名前は配置が Prometheus の target に付け、backend は付けない。
+
+次の系列はすべて gauge である。
 
 | 名前 | 値 |
 | --- | --- |
@@ -93,6 +95,24 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 | `penelope_sleep_state{state="…"}` | `awake`、`falling_asleep`、`asleep`。現在の状態だけ `1`、残りは `0` |
 | `penelope_sleep_wake_timestamp_seconds` | 予定の起床 Unix 時刻（秒、小数あり）。起きているときは `0` |
 | `penelope_sleep_requests_7d{requested_by="…"}` | 直近 7 日間に受けた新しい眠りの求めの数。本体の `agent`、安全網の `safety_net`、オーナーの `owner`を分け、0 件でも各系列を出す。完了前の求めも数えるが、起きる時刻の置き直し、再送、拒否は数えない |
+
+### 使用量と Claude の枠
+
+[ADR-0150](adr/0150-expose-model-usage-totals-and-claude-limits-in-metrics.md) の系列。
+
+| 名前 | 型 | ラベル | 値 |
+| --- | --- | --- | --- |
+| `penelope_usage_tokens_total` | counter | `model`, `purpose`, `kind` | [計測開始](#累計の開始と加算)からのトークン数。単価なしも含む |
+| `penelope_usage_usd_total` | counter | `model`, `purpose`, `kind` | 同じ期間の API 単価による換算額（米ドル）。請求額ではない |
+| `penelope_claude_usage_ratio` | gauge | `window` | 最後に観測した枠の使用率（0〜1） |
+| `penelope_claude_reset_timestamp_seconds` | gauge | `window` | その枠のリセットの Unix 時刻（秒） |
+
+- `model` は[使用量の報告](sandbox-api.md#報告する値)の `provider/model` を表示名に替えずに使う。モデル不明は `unknown`。配置はモデル ID に鍵やアカウント ID などの非公開の値を使わない。`purpose` は `turn`・`sub_agent`・`night`・`compaction`、`kind` は `input`・`output`・`cache_read`・`cache_write`。日付、報告 ID、セッション名、サブエージェント名は付けない。
+- `model` は形式と長さを検査しても異なる ID の数を制限できない。1 配置で累計に初めて入った順に 128 ID までを区別し、それ以降の新しい ID は `other` にまとめる。`unknown` と `other` は別枠とする。既存の ID を入れ替えない。これで 1 counter あたり最大 `(128 + 2) × 4 × 4` 系列となる。日計にはこの上限を適用しない。
+- ラベル値は二重引用符で囲み、`\`・`"`・改行をそれぞれ `\\`・`\"`・`\n` として書く。値をラベル名や系列名には使わない。
+- 報告のあるモデルと使いみちの組だけ、4 種を出す。単価ありの報告が 1 件でもあれば、その分だけを足した額を 0 の種類も含めて出す。単価なししかなければ額の系列を出さない。日計や単価の更新では累計を計算し直さない。
+- `window` は `5h` と `7d`。[枠の報告](sandbox-api.md#claude-の枠)を枠ごとに 1 件だけメモリに持つ。取得のたびに現在時刻と比べ、リセット時刻以降は使用率と時刻の両方を省く。報告がない枠も出さない。再起動後は次の報告を待つ。片方の枠からもう片方を推定しない。
+- 枠はアカウント単位である。同じアカウントを使う住人の系列は、同じ枠を別の時点で見た値なので足さない。そのアカウントの target に絞り、枠ごとに使用率の最大値を読む。例えば全 target が同じアカウントなら `max by (window) (penelope_claude_usage_ratio)` とする。
 
 ## アバター
 
@@ -175,7 +195,7 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 
 ## 状態
 
-- 状態は `PENELOPE_DATABASE` の SQLite の 1 つのファイルに置く（[ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)）。待ち行列、途中経過と活動の記録、予約、セッションの切り替えの記録、ログインのセッション、A2A の Task、サブエージェントごとに runner が最後に知らせたもの（目的と閉じたか）などを持つ。
+- 状態は `PENELOPE_DATABASE` の SQLite の 1 つのファイルに置く（[ADR-0002](adr/0002-one-intake-and-a-runner-that-pulls-events.md)）。待ち行列、途中経過と活動の記録、使用量の日計、予約、セッションの切り替えの記録、ログインのセッション、A2A の Task、サブエージェントごとに runner が最後に知らせたもの（目的と閉じたか）などを持つ。
 - エージェントごとの今の状態（`thinking` か `waiting`）とその状態になった時刻は別に残さず、途中経過の記録の最後の `turn_start` か `turn_end` から引く（[sandbox-api.md](sandbox-api.md) の「途中経過」）。途中経過が 30 日で消えて（「活動の記録」）どちらも無くなったエージェントは、まだターンの無いエージェントと同じく `waiting` である。
 - schema は migration の列（`packages/backend/src/db.ts` の `MIGRATIONS`）で進める。版は `PRAGMA user_version` で、その数の migration が当たっている。migration は足すだけで、書き換えない。backend より新しい版のファイルは開かずに止まる。モデル候補は runner から受け取り、SQLite には保存しない。
 - migration は一方通行である。たとえば schema 21 に上げた DB は版 20 までの backend では開けない。backend を旧版に戻すときは、DB も移行前のバックアップに戻す。
@@ -208,6 +228,11 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 | 24 | 止まっているか（`pause`。1 行で、止めているなら止めた時刻を持つ。下の「停止」） |
 | 25 | [期限付きの許可](access.md#保存)の申請と応答（`access_requests`） |
 | 26 | `sleeps.requested_by` に `owner` を追加。下の「版を上げるとき」 |
+| 27 | 使用量の日計と受領した報告 ID（`usage_daily`・`usage_receipts`。下の「使用量」） |
+| 28 | サブエージェントの既定のモデルと思考の深さ（`sub_agent_model_settings`、配置ごとに 1 組、[ADR-0149](adr/0149-choose-a-default-and-override-the-model-for-each-sub-agent.md)） |
+| 29 | [累計の開始と加算](#累計の開始と加算)（`usage_start`・`usage_totals`） |
+
+- 版 28 は `MIGRATIONS` の末尾に 1 件足す。`night_model_settings` と同じく `singleton`（主キー、1 のみ）・`model`・`thinking` を持ち、両方の値を必須とする。初めは空で、[設定](ui-api.md#設定)で「日中と同じ」に戻すと行を消す。日中の組は写さない。本体が個々の仕事に指定した値は runner の [サブエージェントの記録](sandbox-api.md#サブエージェントの記録runner) にだけ残す。
 
 - 出来事・旧会話の履歴・A2A の Task は消さない。いつまで残すかは、量が問題になったときに決める。途中経過と活動の記録の 1 行は、下の「活動の記録」の期間で消す。
 - `/sources` の保存期間による削除はまだ無い。
@@ -251,7 +276,7 @@ ADR が「backend の仕様書」「backend の設定」に委ねた点はここ
 - コンソールで打った言葉は、backend の中の受信元 `console` の出来事にして、ほかの出来事と同じ取り込みの処理で待ち行列と `/sources` に入れる（[events.md の「コンソールの出来事」](events.md#コンソールの出来事)）。`console` は設定を読むときに inline の受信元の集合に入れる。`PENELOPE_INLINE_SOURCES` に書かなくてよい。
 - 寝つく間と寝ている間は、出来事を入れて取っておく。起きる前に止めれば、取っておいた出来事もほかと同じく閉じる。[止まっている](#停止)間は、入れずに断る。
 - コンソールから起こす操作は、UI 向けの API の `POST /api/wake` と同じ操作である（上の「夜の切り替え」。[ADR-0091](adr/0091-let-the-owner-wake-a-sleeping-agent.md)）。
-- コンソールから日中のモデルと思考の深さを読み書きする操作は、[UI 向けの API の設定](ui-api.md#設定)（`GET /api/settings`・`PUT /api/settings`）と同じである。夜の照合係と整理係の組は扱わない。
+- コンソールから日中のモデルと思考の深さを読み書きする操作は、[UI 向けの API の設定](ui-api.md#設定)（`GET /api/settings`・`PUT /api/settings`）と同じである。サブエージェントの既定と夜の照合係・整理係の組は扱わない。
 - つないでいるコンソールには、活動の記録に残した途中経過、runner から受けた書きかけ、ターンの終わりの口で知ったターンとコンソールの言葉の結び付き、本体の状態、サブエージェントの一覧、受け付けたコンソールの言葉を配る。同時につなげる数に上限は置かない。
 - 書きかけは保存しない。本体と閉じていないサブエージェントの進行中のターンの、閉じていないブロックの書きかけだけを、上限の内でメモリに持ち、後からつないだコンソールに渡す。連番の欠けたブロックと上限を超えたブロックは捨ててコンソールに知らせ、終わったターンと閉じたサブエージェントの書きかけも捨てる（[console.md の「書きかけ」](console.md#書きかけ)）。`PENELOPE_CONSOLE_SOCKET` が無ければ、`POST /v1/partials` は受けて捨てる。
 - コンソールの口には、認証もオーナーのセッションも無い。socket に届くのは backend のコンテナの中のプロセスだけで、そこで動かせる者は Kubernetes の RBAC（`pods/exec`）で決まる。
@@ -331,6 +356,15 @@ backend は A2A の成果画像（[ADR-0047](adr/0047-exchange-images-over-a2a.m
 - 起きているとき、眠気が設定の限界を超えたら安全網が既定の睡眠時間で同じ操作を行う。起動時、ターンの終了時と定期的に判定する。既定の限界は振り返りのためにコンテキストの余裕を残す。
 - 前に成功した棚卸しの `review_date` と、今回眠りを求めた配置の時間帯での日付の差が 7 日以上なら、棚卸しにする。完了報告の時刻から 7×24 時間を数えるのではない。成功の記録がなければ最初の眠りで棚卸しをし、失敗では基準を進めない。制御イベントの `review_date` は、その眠りを求めた現地の日付。
 
+### 要約の記録
+
+[ADR-0154](adr/0154-carry-recent-events-and-routines-into-the-main-session.md)。有効な配置では整理係と新しいセッションの間に要約係が入る。[runner の知らせ](sandbox-api.md#要約のターンと段の結果)を次のように扱う。
+
+- 要約係の変更もターン末に通常どおりコミットし、`Night-stage: summarizer` と `Night: <seq>` を付ける。本文をログ、失敗理由、段の結果に残さない。
+- `packages/backend/src/db.ts` の `MIGRATIONS` に 1 件足す。照合係を足した版 9 と同じく、既存の行、`memory_change` を含む列と索引を保って `turns` を作り直し、`stage` の CHECK に `summarizer` を加える。設定の有無によらず DB の版が 1 つ上がる。移行は一方通行なので反映前にバックアップを取り、旧版に戻すときは DB も戻す。
+- `session_rotations.stages` の JSON に報告された `summarizer` をそのままの順で持つ。今回の `main`・夜の `seq`・段・`turn_id` が一致したターンの変更量だけを各仕事に付ける。全件で計測できた場合だけ段にも合計を付ける。仕事のない段には付けない。段の失敗は夜の失敗に数え、眠りの完了と棚卸しの成否の判定には使わない。
+- 欄がない夜はそのまま扱う。無効な配置も同じ形なので、旧記録専用の読み替えや書き戻しは要らない。runner と backend は同じ版で使う。版差のためだけの分岐を置く場合は [ADR-0109](adr/0109-mark-compat-branches-with-the-version-to-remove-them.md) に従い、次の minor で外す。ディスク上の分岐なら新しい形を見分ける条件も記す。
+
 ### オーナーが寝かせる
 
 [取り込み口の `POST /v1/owner-sleep`](events.md#receivers-のプラグイン用の口) でだけ受ける。UI、コンソール、sandbox にはこの口を置かない。起床と同じく receivers の接続の種類のプラグインが中継できる。backend は居場所やオーナーの識別子を受け取らない。
@@ -392,6 +426,45 @@ backend は A2A の成果画像（[ADR-0047](adr/0047-exchange-images-over-a2a.m
 
 - 記録に残すときの誤りは、ログに 1 行書くだけで、その要求（途中経過、ターンの終わり、裏の仕事の終わり、切り替えの知らせ）は断らない。
 - 消す仕事が失敗したら、ログに書いて、次の 1 時間でまた消す。
+
+## 使用量
+
+配置の SQLite に、[runner の報告](sandbox-api.md#使用量)から日計と累計を別々に作る。[ADR-0148](adr/0148-show-daily-model-usage-and-estimated-cost-on-the-personal-page.md) の日計は[個人のページの使用量](ui-api.md#使用量)だけに、累計は [metrics](#使用量と-claude-の枠) だけに返す。活動の記録とは結び付けない。
+
+### 表と移行
+
+- `usage_daily` は `day`（`YYYY-MM-DD`）・`model`・`purpose`・`priced` の組を主キーとする。`priced` は `usd` があれば 1、`null` なら 0。同じ日・モデル・使いみちで単価の有無が変わっても、額から除いた量が分かるように別々に足す。入力・出力・キャッシュ読み・書きのトークン数は整数、各ドル額は `REAL` で持つ。単価なしの 4 つの額は `NULL`。受けた小数をセントに丸めない。
+- `usage_receipts` は受領した `report_id` を主キーとし、最初の受領時刻 `received_at`（UTC）を持つ。個々の返事、報告の本文、モデルの単価、セッションやターンの ID は保存しない。
+- スキーマ 27 は `packages/backend/src/db.ts` の `MIGRATIONS` に 1 件追加し、2 表を作る。移行は一方通行で、旧版の backend はスキーマ 27 を開かない。旧版へ戻すには移行前の DB のバックアップが必要である。
+- DB の移行では過去の使用量を埋めない。runner がセッションの記録を読み進めた分から日計に入る。
+
+### 受領と保存期間
+
+1. 1 回の報告を 1 つのトランザクションで扱う。`report_id` が `usage_receipts` にあれば何も変えず `204` を返す。無ければ ID と受領時刻を保存し、各 `ended_at` を backend の配置の時間帯で暦日に直す。例えば `Asia/Tokyo` では `2026-12-01T15:00:00Z` を 12 月 2 日に数える。保存した日は後で時間帯を変えても動かさない。
+2. `Usage.record` は `usage_receipts` に ID を挿入できたときだけ、同じトランザクションで日計と[累計](#累計の開始と加算)を更新する。日計には期限内の分を主キーごとに足す。どちらにも加算しない報告でも ID を残す。失敗したら ID の保存と両方の加算を取り消す。確定後にだけ `204` を返す。
+3. 日計の保存期間は配置の今日とその前の 364 暦日。期間より古い分は受領時に足さず、読み出しでも除く。`since` は指定期間で絞る前に、保存期間内の最初の日計から求める。未来の日付はその日まで読み出さない。
+4. 起動時と 1 時間ごとに、期限を過ぎた `usage_daily` と、受領から 30 日を過ぎた `usage_receipts` を 1 回 500 行までに分けて消す。失敗したら次回に続ける。ID を消した後の再送は新しい報告として扱うため、日計と累計で二重になり得る。
+
+### 累計の開始と加算
+
+版 29 は `MIGRATIONS` の末尾に 1 件足し、次の 2 表を空で作る。版 28 の表は変えず、日計の合計や過去の報告からは埋めない。版 28 までの backend は版 29 を開かない。旧版に戻すときは移行前の DB に戻す。
+
+| 表 | 主キー | 値 |
+| --- | --- | --- |
+| `usage_start` | `singleton`（1 のみ） | `started_at`（UTC、ミリ秒精度） |
+| `usage_totals` | `model`, `purpose` | `usage_daily` と同じ 4 種のトークン数と額。トークンは単価の有無を問わず加算する。額は最初の単価ありの分が届くまで 4 欄とも `NULL`。以後、単価なしの分では変えない |
+
+1. 版 29 以降で初めて metrics を有効にして起動するとき、報告を受け付ける前に `started_at` を 1 回だけ保存する。以降は待ち受けを一時的に閉じても加算を続ける。この 2 表には日計や受領 ID の保存期限を適用しない。
+2. 日計の期限とは別に、各行の `ended_at` が `started_at` 以降の分だけを[ラベルの規則](#使用量と-claude-の枠)に従って順に累計に足す。暦日や文字列ではなく瞬間で比べる。開始前と開始後の行を含む報告でも行ごとに分ける。開始時刻が未設定なら日計だけを処理する。
+
+### バックアップからの復元
+
+計測開始後の DB には開始時刻・累計・保存期間内の受領 ID が一緒に残る。復元時に HOME の読み取り位置から開始時刻を求め直さない。開始前の DB に戻したときだけ、新しく計測を始める。古い DB への復元で値が下がったときは counter のリセットとして扱う。
+
+SQLite と HOME は同じ瞬間の写しとは限らない。復元後も通常どおり報告 ID で受領する。
+
+- DB が古ければ、その間に受領して runner が読み取り位置を進めた分は日計と累計から欠ける。受け入れ条件は、DB が 10 件目まで、HOME が 12 件目からの状態でも、11 件目を待たず 12 件目を加算して `204` を返し、以後も記録が続くこと。
+- HOME が古ければ、送信中の報告は同じ ID で再送するので、受領の記録が残っていれば二重にならない。初回の取り込み途中など、ID を作る前の位置に戻って読み直した行は、別の ID で届いて日計と累計で二重になり得る。計測開始前の行はこの場合も累計に入らない。
 
 ## 眠気
 

@@ -1,6 +1,6 @@
 # UI 向けの API の仕様
 
-各配置の個人のページが backend を呼ぶ API。記憶の閲覧・編集・復元、活動の記録、本体とサブエージェントの状態、予約、モデル設定、たんすの服とポーズの案を扱う。会話と通知は家の担当で、旧 iPhone アプリが各配置に直接つなぐ API も廃止した（[ADR-0079](adr/0079-open-resident-pages-from-the-house.md)・[ADR-0080](adr/0080-connect-the-iphone-app-to-the-house.md)）。型は `packages/contract` の `src/ui.ts` が正である。
+各配置の個人のページが backend を呼ぶ API。記憶の閲覧・編集・復元、活動の記録、使用量、本体とサブエージェントの状態、予約、モデル設定、たんすの服とポーズの案を扱う。会話と通知は家の担当で、旧 iPhone アプリが各配置に直接つなぐ API も廃止した（[ADR-0079](adr/0079-open-resident-pages-from-the-house.md)・[ADR-0080](adr/0080-connect-the-iphone-app-to-the-house.md)）。型は `packages/contract` の `src/ui.ts`・`src/settings.ts`・`src/usage.ts` が正である。
 
 ## 認証
 
@@ -33,7 +33,9 @@
 | `GET /api/schedules`・`DELETE /api/schedules/<id>` | 予約の一覧と取り消し |
 | `GET /api/settings`・`PUT /api/settings` | モデルと思考の深さの設定 |
 | `PUT /api/settings/night` | 夜の照合係と整理係のモデルと思考の深さの設定 |
+| `PUT /api/settings/sub-agent` | サブエージェントの既定の組の保存と取り消し |
 | `GET /api/record`・`GET /api/record/<種類>/<id>`・`GET /api/record/live`・`GET /api/record/stream`・`GET /api/record/unseen`・`POST /api/record/seen` | 活動の記録（「活動の記録」） |
+| `GET /api/usage?days=30` | 使用量とドル換算の目安（日ごと） |
 | `GET /api/memory` および `/api/memory/…` | コミット済みの記憶の閲覧（「記憶」） |
 | `POST /api/memory/save` | 既存の記憶ファイル 1 つの保存（「保存と復元」） |
 | `GET /api/wardrobe/outfits`・`POST /api/wardrobe/outfits`・`PUT /api/wardrobe/outfits/<id>`・`DELETE /api/wardrobe/outfits/<id>`・`GET /api/wardrobe/outfits/<id>/sample` | たんすの服（「服」） |
@@ -55,10 +57,14 @@
 
 ## 設定
 
-- `GET /api/settings` は `{selection, default, night_selection, night_default, models}`（`SettingsResponse`）。`selection` は保存した `{model, thinking}`、`default` は runner が知らせた本体の既定の組。`night_selection` は夜の照合係と整理係に保存した組、`night_default` は runner が `PENELOPE_NIGHT_MODEL`・`PENELOPE_NIGHT_THINKING` から知らせた `{model?, thinking?}`（書いた方だけを含む）。それぞれ無ければ `null`。
+- `GET /api/settings` は `{selection, default, night_selection, night_default, sub_agent_selection, models}`（`SettingsResponse`）。`selection` は保存した `{model, thinking}`、`default` は runner が知らせた本体の既定の組。`night_selection` は夜の照合係と整理係に保存した組、`night_default` は runner が `PENELOPE_NIGHT_MODEL`・`PENELOPE_NIGHT_THINKING` から知らせた `{model?, thinking?}`（書いた方だけを含む）。`sub_agent_selection` はオーナーがサブエージェント用に保存した組。それぞれ無ければ `null`。
 - `model` は `<provider>/<model>`。最初の `/` より後ろ全体がモデルの ID。候補の `models` は runner から届いた `{provider, id, name, context_window, thinking_levels}` の一覧。`context_window` はトークン数。一覧が届いていないか期限切れなら `models: []`、`default: null`、`night_default: null`。
+- Claude bridge の候補は、拡張が登録した利用可能な Opus と Sonnet の新しい 2 版ずつ。日中・夜・サブエージェントの既定に保存した版と、閉じていないサブエージェントに本体が指定している版も、利用できる間は残る。本体が仕事ごとに選べるのも[同じ候補](sandbox-api.md#モデルの設定)である。
 - `PUT /api/settings` は `{model, thinking}` を配置の設定として保存し、`200` で `GET` と同じ形を返す。候補に無いモデルや、そのモデルが対応しない深さは `400`。`PUT /api/settings/night` は同じ形と同じ確かめ方で夜の照合係と整理係の組を保存する。いずれもオーナーのログインが必要で、sandbox や A2A の token は使えない。
-- PC・スマートフォンとも「場所」の「設定」に置く。保存済みか既定かを示し、候補ごとに名前・provider/ID・コンテキストの大きさ・使える思考の深さを確認できる。保存すると本体・サブエージェント・夜の振り返りの次のターンから効く。その下の「夜の照合係と整理係」は夜の組で、保存した組・既定・日中と同じのどれかを示し、保存すると照合係と整理係の次のターンから効く。今走っているターンは変わらない。
+- `PUT /api/settings/sub-agent`（[ADR-0149](adr/0149-choose-a-default-and-override-the-model-for-each-sub-agent.md)）もオーナーのログインを要し、夜と同じ形・同じ確かめ方で `{model, thinking}` を保存する。この口だけは body に JSON の `null` も受け、保存した組を消す。未保存を表す応答と同じ値で「日中と同じ」に戻すためである。候補が届いていなくても、すでに未保存でも消せる。空の body や片方だけの組は `400`。保存・取り消しとも `200` で `GET` と同じ形を返す。日中と夜の組は変えない。
+- PC・スマートフォンとも「場所」の「設定」に置く。保存済みか既定かを示し、候補ごとに名前・provider/ID・コンテキストの大きさ・使える思考の深さを確認できる。保存すると本体・夜の振り返りの次のターンから効く。その下の「夜の照合係と整理係」は夜の組で、保存した組・既定・日中と同じのどれかを示し、保存すると照合係と整理係の次のターンから効く。今走っているターンは変わらない。
+- 「サブエージェント」も同じ候補から選び、保存した組か「日中と同じ」かを示す。「日中と同じ」に戻すときは日中の組を写さず、`null` を送る。サブエージェント専用の環境変数や `sub_agent_default` はない。本体が指定していない欄にだけ、次のターンから効く（[サブエージェントのモデルの決め方](sandbox-api.md#サブエージェントのモデルの決め方)）。
+- 保存したモデルが候補から消えても `sub_agent_selection` は残る。候補一覧が届いているときは、使えないことと、日中の組に戻るか、Claude bridge のため失敗するかを区別して示す。候補一覧の期限切れだけで保存を消さない。
 
 ## 今の様子
 
@@ -147,6 +153,14 @@
 - 記憶の変更が辿れるときだけ、ターンの詳細に `memory_change`（`MemoryChange`）を、夜の詳細に `memory_changes`（`MemoryChange[]`、コミット順）を加える。後者は参照の修正を含む。リンク先は `GET /api/memory/changes/<id>`（下の「記憶」）。
 - 無い `id`・名前は `404`。どの口も GET のほかの method は `405`。
 
+### 要約係の記録と編集
+
+[ADR-0154](adr/0154-carry-recent-events-and-routines-into-the-main-session.md) を有効にした夜は次の欄を足す。
+
+- 一覧と詳細の夜の行に加える `stages.summarizer` は `{result, reason?, memory_change?, turns}`。`turns` は仕事順の `{result, reason?, turn_id?, memory_change?}` の配列。段を整理係の後、新しいセッションの前に「要約係」として出す。無効な夜や旧記録にはこの欄も表示もない。`skipped` は照合の失敗による見送りで、失敗を二重に数えない。要約が失敗した夜も、失敗の件数は夜の 1 件だけである。
+- `GET /api/record/nights/<id>` は `turns.summarizer` に報告と照合できた `RecordTurn` を順に並べた配列を返す。段がなければ省く。既存の夜の詳細から `turn_id` で各ターンに辿れる。ターンの `night.stage`、記憶の変更の `writer.stage` にも `summarizer` を足す。夜のモデルの設定は要約係にも共通である。
+- `recent/` の要約は既存の記憶の画面で閲覧・編集・復元する。記憶の一覧の `always_read` と合計は従来の 4 ファイルのまま。要約はその集計に含めず、[各要約ファイル](sandbox-api.md#期間とファイル)の編集と復元には従来の 1 ファイルのプロンプト上限を適用する。合計の目安は保存を断る条件にしない。編集しても開いているセッションの写しは変わらない。
+
 ### ターンの流れ（SSE）
 
 - `GET /api/record/live` は、進行中のターンのブロックと、同じ読み取り時点の `{cursor, activities}`（`RecordLiveResponse`）を返す。`cursor` は最新の活動の ID。まだ活動がなければ `0`。
@@ -170,6 +184,29 @@
 - 夜の一覧行と 1 件の画面では、段の結果の横に記憶の変更量を出す。変更が 0 なら「記憶の変更なし」、計測されていなければ「記憶の変更は不明」、振り返りで `handoff_changed` が `false` なら「引き継ぎ未更新」と出す。行われなかった段と新しいセッションには変更量を出さない。毎回読む層の超過と照合対象外の件数は、夜の行と 1 件の画面に注意事項として出す。棚卸しでは一覧でも「棚卸し」と示し、詳細では整理係の下に中身・構成それぞれの成否、理由、変更量とターンへのリンク（ターンがあるとき）を出す。整理係全体の変更量を別に表示しない。
 - 畳みは 1 時間ごと（ブラウザの時間帯）で、失敗していないターンが 2 つ以上ある時間帯だけを畳む。畳んだ行はその時間の始まりの位置に置く。きっかけの種類ごとの数は、多い順に 3 つまでと「ほか n」。
 - 1 件の画面のツールの結果は、開いたときに `GET /api/record/turns/<id>/results/<call_id>` を読む。`404` なら「この結果は残っていません。」を出す。閉じたサブエージェントのターンは、「残りの n 件を見る」で次のページを読む。
+
+## 使用量
+
+`GET /api/usage?days=30` は配置のオーナーのログインを要する。`days` は今日を含む `7`・`30`・`90` のいずれか（`UsageRange`）。省略は `30`。ほかの値、重複、`tz` などほかの指定は `400`。日計を作った後で時間帯は選び直せない。
+
+`200` で受領済みの分を `UsageResponse` として返す。初回の取り込みの間は過去の分も途中まで見える。読めないときは `500` とし、記録なしの応答とは分ける。
+
+| 欄 | 値 |
+| --- | --- |
+| `time_zone` | backend が日を区切る配置の時間帯（例 `Asia/Tokyo`）。日付はすべてこの時間帯の `YYYY-MM-DD` |
+| `today` | 読み出した日の暦日。今日の数字は途中まで |
+| `since` | [保存期間内](backend.md#使用量)で最初の使用量がある日。指定期間より前でもその日を返す。記録が 1 件も無ければ `null` |
+| `days` | `{day, rows}`（`UsageDay`）を古い日から `today` まで、指定日数分。`since` より前も、使わなかった日も `rows: []`。`since: null` なら全日が空 |
+| `models` | この期間の行にあるモデルごとに `{ref, name}` を 1 つ。`ref` は行の `model`。表示名 `name` は設定の候補から引き、候補に無ければ `ref`、`unknown` は「モデル不明」。現在の単価は返さない |
+
+`rows` は `UsageRow` の配列。`{model, purpose, tokens, usd}` の各欄は [runner が送る使用量](sandbox-api.md#使用量) と同じ形で、値はその日・モデル・使いみちの合計である。単価のある分と無い分が混じった組だけ 2 行に分ける。`usd: null` の行が単価なしの分で、トークン数は 2 行を合わせる。モデル名や今日の設定から単価の有無を決めない。
+
+### 個人のページでの読み方
+
+- 左の一覧の「使用量」に、上に額、下にトークンの棒を日付をそろえて出す。それぞれを日中のターン（`turn`）・サブエージェント（`sub_agent`）・夜の整理（`night`）・畳み込み（`compaction`）で積む。日中のモデルはその日の `turn` のトークンが最も多いモデル。無ければ空欄にする。
+- 期間の合計を上に残す。日を選ぶとグラフの下にその日の値を出し、使いみち・モデル・種類の内訳を期間からその日に切り替える。記録前の日は選べない。`since: null` は記録なし、`since` 以降で空の日は 0 トークン、`$0.00` とする。
+- トークンは入力・出力・キャッシュ読み・書きの合計。額は API 単価での目安であり、請求額ではない。定額の枠で動く Claude bridge は記録を読むときの Anthropic の API 単価で換算する。`usd` の 4 欄だけを小数のまま足し、表示時にセントへ丸める。正で 1 セントに満たなければ「$0.01 未満」。単価があり額がちょうど 0 の分は `$0.00` と書ける。
+- 単価なしのトークン数は額のすぐ下に示す。期間・日・内訳のそれぞれで全量が単価なしなら、読み上げも含めて「単価なし」とし、`$0.00` とは書かない。キャッシュ読みの割合もトークンは全量、額は単価のある分だけで求め、分母が 0 の割合は出さない。
 
 ## 記憶
 

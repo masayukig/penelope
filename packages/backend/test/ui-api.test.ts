@@ -26,6 +26,7 @@ import { Sleep } from "../src/sleep.ts";
 import { Sleepiness } from "../src/sleepiness.ts";
 import { Sources } from "../src/sources.ts";
 import { uiHandler } from "../src/ui-api.ts";
+import { Usage } from "../src/usage.ts";
 import type { WardrobePorts } from "../src/wardrobe-api.ts";
 import { WardrobeStore } from "../src/wardrobe-store.ts";
 import { Wardrobe } from "../src/wardrobe.ts";
@@ -131,6 +132,7 @@ async function setup(
   const server = await listenTcp(
     uiHandler({
       record,
+      usage: new Usage(db, now, "UTC"),
       memory,
       memoryView: new MemoryView(memoryDir, db, { now, timeZone: "UTC", backendEmail: "backend@example.com", ...memoryView }),
       login,
@@ -164,6 +166,16 @@ async function setup(
     ask(target, pathname, { ...options, headers: { ...(cookie ? { cookie } : {}), ...options.headers } });
   return { record, schedules, subAgents, conversation, sleepiness, sleep, queue, sessions, modelSettings, github, target, signIn, call, clock, memoryDir, memory };
 }
+
+it("usage accepts only a single supported range", async (t) => {
+  const { call, signIn } = await setup(t);
+  const cookie = signIn();
+  assert.equal((await call("/api/usage", cookie)).json().days.length, 30);
+  assert.equal((await call("/api/usage?days=7", cookie)).json().days.length, 7);
+  for (const query of ["days=07", "days=90&days=90", "tz=UTC", "days=7&other"]) {
+    assert.equal((await call(`/api/usage?${query}`, cookie)).status, 400);
+  }
+});
 
 it("only gives the conversation URL including its fragment to a signed-in owner", async (t) => {
   const url = "https://chat.example.com/#/dm/ivy";
@@ -546,6 +558,31 @@ it("keeps the owner's night selection apart from the daytime one", async (t) => 
   assert.deepEqual(saved.json().night_selection, modelChoice);
   const read = (await call("/api/settings", cookie)).json();
   assert.deepEqual([read.selection, read.night_selection], [null, modelChoice]);
+});
+
+it("lets the owner clear only the sub-agent selection even after the catalog expires", async (t) => {
+  const { call, signIn, modelSettings, clock } = await setup(t);
+  const cookie = signIn();
+  modelSettings.report({ models: [{ provider: "example", id: "org/chat", name: "Chat", context_window: 32000, thinking_levels: ["off", "low"] }], default: null, night_default: null });
+  const night = { ...modelChoice, thinking: "off" };
+  modelSettings.save(modelChoice);
+  modelSettings.saveNight(night);
+  const saved = await call("/api/settings/sub-agent", cookie, { method: "PUT", json: modelChoice });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.json().sub_agent_selection, modelChoice);
+  clock.advance(3);
+  const cleared = await call("/api/settings/sub-agent", cookie, { method: "PUT", json: null });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json().sub_agent_selection, null);
+  const read = (await call("/api/settings", cookie)).json();
+  assert.deepEqual([read.selection, read.night_selection, read.sub_agent_selection], [modelChoice, night, null]);
+});
+
+it("does not treat an empty body or partial selection as a request to clear the sub-agent model", async (t) => {
+  const { call, signIn } = await setup(t);
+  const cookie = signIn();
+  assert.equal((await call("/api/settings/sub-agent", cookie, { method: "PUT" })).status, 400);
+  assert.equal((await call("/api/settings/sub-agent", cookie, { method: "PUT", json: { model: modelChoice.model } })).status, 400);
 });
 
 it("refuses a night model that the runner has not offered", async (t) => {

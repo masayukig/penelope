@@ -29,6 +29,7 @@ import type {
 
 import { diffMemoryText } from "../src/model/memory-diff.ts";
 import { memoryDiff, memoryEditLimit, type MemoryScene, memoryTextAt, mockAgentMemoryChange, saveMockMemory } from "./memory.ts";
+import { usageResponse } from "./usage.ts";
 import { mockWardrobe } from "./wardrobe.ts";
 import { AVATAR_DIR, AVATAR_ICONS, type Scene, scenes } from "./scenes.ts";
 
@@ -51,6 +52,7 @@ function world(name: string): World {
       settings: {
         selection: null,
         night_selection: null,
+        sub_agent_selection: scene.subAgentSelection ?? null,
         default: { model: "example/iris-large", thinking: "medium" },
         night_default: null,
         models: [
@@ -144,6 +146,15 @@ export async function handle(request: IncomingMessage, response: ServerResponse,
     });
     return (json(200, w.status), true);
   }
+  if (method === "GET" && path === "/api/usage") {
+    const query = url.searchParams;
+    const days = query.get("days") ?? "30";
+    if (query.size > 1 || (query.size && !query.has("days")) || !["7", "30", "90"].includes(days)) {
+      return (json(400, { error: "invalid range" }), true);
+    }
+    if (w.usage === "fail") return (json(500, { error: "usage unavailable" }), true);
+    return (json(200, usageResponse(w.usage ?? "ordinary", Date.now(), Number(days))), true);
+  }
   if (method === "GET" && path === "/api/agents") return (json(200, { agents: w.agents ?? [] }), true);
   if (method === "GET" && path === "/api/schedules") return (json(200, { schedules: w.schedules ?? [] }), true);
   if (method === "DELETE" && path.startsWith("/api/schedules/")) {
@@ -157,14 +168,17 @@ export async function handle(request: IncomingMessage, response: ServerResponse,
     return true;
   }
   if (method === "GET" && path === "/api/settings") return (json(200, w.settings), true);
-  if (method === "PUT" && (path === "/api/settings" || path === "/api/settings/night")) {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(chunk as Buffer);
-    const selection = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ModelSelection;
-    const model = w.settings.models.find((m) => modelRef(m) === selection.model);
-    if (!model?.thinking_levels.includes(selection.thinking)) return (json(400, { error: "unavailable model or thinking level" }), true);
+  if (method === "PUT" && (path === "/api/settings" || path === "/api/settings/night" || path === "/api/settings/sub-agent")) {
+    const selection = await readJson(request).catch(() => undefined) as ModelSelection | null | undefined;
+    if (path === "/api/settings/sub-agent" && selection === null) {
+      w.settings.sub_agent_selection = null;
+      return (json(200, w.settings), true);
+    }
+    const model = w.settings.models.find((m) => modelRef(m) === selection?.model);
+    if (!selection || !model?.thinking_levels.includes(selection.thinking)) return (json(400, { error: "unavailable model or thinking level" }), true);
     if (path === "/api/settings") w.settings.selection = selection;
-    else w.settings.night_selection = selection;
+    else if (path === "/api/settings/night") w.settings.night_selection = selection;
+    else w.settings.sub_agent_selection = selection;
     return (json(200, w.settings), true);
   }
   if (method === "POST" && path === "/api/dev/memory/change" && w.memory && mockAgentMemoryChange(w.memory, url.searchParams.has("remove"))) return (empty(), true);
@@ -337,7 +351,14 @@ function record(w: World, method: string, url: URL): RecordAnswer | undefined {
   if (parts[0] === "nights" && parts.length === 2) {
     const night = w.record.find((row) => row.kind === "night" && row.id === parts[1]);
     if (night?.kind !== "night") return undefined;
-    const nightTurns = Object.fromEntries(turns.flatMap((turn) => turn.night?.id === night.id ? [[turn.night.stage, turn]] : []));
+    const nightTurns: RecordNightResponse["turns"] = {};
+    for (const turn of turns) {
+      if (turn.night?.id === night.id && turn.night.stage !== "summarizer") nightTurns[turn.night.stage] = turn;
+    }
+    if (night.stages.summarizer) {
+      nightTurns.summarizer = night.stages.summarizer.turns.flatMap(({ turn_id }) =>
+        w.nightTurns.filter((turn) => turn.id === turn_id && turn.night?.id === night.id && turn.night.stage === "summarizer"));
+    }
     const review = night.stages.curator.review;
     if (review !== undefined) {
       for (const phase of ["content", "structure"] as const) {
@@ -390,7 +411,7 @@ const COMMANDS = ["cat /memory/always.md", "ls /sources", "rg -n 予定 /memory/
 function flowOf(turn: RecordTurn): RecordFlowItem[] {
   const start = Date.parse(turn.started_at ?? turn.at);
   const at = (i: number) => new Date(start + i * 3000).toISOString();
-  const what = turn.triggers[0]?.summary ?? (turn.night ? `夜の${{ reflection: "振り返り", verifier: "照合", curator: "整理" }[turn.night.stage]}をする` : "頼まれたことを進める");
+  const what = turn.triggers[0]?.summary ?? (turn.night ? `夜の${{ reflection: "振り返り", verifier: "照合", curator: "整理", summarizer: "要約" }[turn.night.stage]}をする` : "頼まれたことを進める");
   const flow: RecordFlowItem[] = [{ kind: "thinking", at: at(0), turn_id: turn.id, text: `${what.slice(0, 60)}${what.length > 60 ? "…" : ""}\n\nまず手もとの記録を確かめる。` }];
   for (let i = 1; i <= turn.tools; i++) {
     const call_id = `call-${i}`;

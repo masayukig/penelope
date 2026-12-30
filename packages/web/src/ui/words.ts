@@ -3,7 +3,7 @@
 import type { Source } from "@penelope/contract";
 
 export const words = {
-  places: { memory: "記憶", log: "活動の記録", status: "今の様子", events: "出来事と予約", settings: "設定" },
+  places: { memory: "記憶", log: "活動の記録", status: "今の様子", usage: "使用量", events: "出来事と予約", settings: "設定" },
   menu: "メニュー",
   main: "本体",
   thought: "思考",
@@ -74,7 +74,11 @@ export const words = {
     job: "裏の仕事",
     jobEnd: "裏の仕事の終わり",
     closedSub: "閉じたサブエージェント",
-    stages: { reflection: "振り返り", verifier: "照合係", curator: "整理係", session: "新しいセッション" },
+    stages: { reflection: "振り返り", verifier: "照合係", curator: "整理係", summarizer: "要約係", session: "新しいセッション" },
+    summarySkipped: "照合に失敗したため見送り",
+    summaryIdle: "仕事なし",
+    summaryFailures: (total: number, failed: number) => `${total} 件中 ${failed} 件失敗`,
+    summaryJob: (n: number) => `${n} 件目`,
     stageWord: { done: "済み", failed: "失敗", skipped: "行われなかった", unknown: "分からない" },
     memoryChanged: (files: number, added: number, removed: number) => `記憶 ${files} ファイル +${added}/−${removed} 行`,
     memoryUnchanged: "記憶の変更なし",

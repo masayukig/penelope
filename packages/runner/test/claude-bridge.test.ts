@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { modelRef, type DeliveredEvent, type ModelCatalog, type SessionRotatedRequest, type TurnEndRequest } from "@penelope/contract";
 
+import { claudeLimits } from "../src/claude-bridge.ts";
 import { readConfig } from "../src/config.ts";
 import { readState } from "../src/pi.ts";
 import { type FakeBackend, until } from "./fake-backend.ts";
@@ -15,6 +16,7 @@ import { acked, activities, type World, ui, world } from "./world.ts";
 const OPUS = "claude-bridge/claude-opus-5-5";
 const OPUS_56 = "claude-bridge/claude-opus-5-6";
 const SONNET = "claude-bridge/claude-sonnet-5-5";
+const SONNET_56 = "claude-bridge/claude-sonnet-5-6";
 const fixture = fileURLToPath(new URL("./fixtures/claude-bridge.ts", import.meta.url));
 const safeAnswer = () => ({ text: "ordinary answer" });
 
@@ -50,11 +52,122 @@ function nightly(): DeliveredEvent {
   };
 }
 
-test("the registered bridge offers only Opus and Sonnet alongside the ordinary models", async () => {
+const observed = Date.parse("2026-12-01T00:00:00Z");
+const reset = String(observed / 1000 + 3600);
+
+test("the bridge sends only complete pairs from this response and caps moderate overuse", () => {
+  assert.deepEqual(claudeLimits({
+    "anthropic-ratelimit-unified-5h-utilization": "1.5",
+    "anthropic-ratelimit-unified-5h-reset": reset,
+    "anthropic-ratelimit-unified-7d-utilization": "0.25",
+    "anthropic-ratelimit-unified-7d-reset": String(observed / 1000 + 604800),
+  }, observed), [
+    { window: "5h", observed_at: "2026-12-01T00:00:00.000Z", utilization: 1, reset_at: "2026-12-01T01:00:00.000Z" },
+    { window: "7d", observed_at: "2026-12-01T00:00:00.000Z", utilization: 0.25, reset_at: "2026-12-08T00:00:00.000Z" },
+  ]);
+});
+
+test("a bad ratio does not become zero or suppress the other window", () => {
+  for (const bad of ["", " ", "NaN", "0x1", "-0.1", "1.501", "Infinity", "80%"]) {
+    assert.deepEqual(claudeLimits({
+      "anthropic-ratelimit-unified-5h-utilization": bad,
+      "anthropic-ratelimit-unified-5h-reset": reset,
+      "anthropic-ratelimit-unified-7d-utilization": "0",
+      "anthropic-ratelimit-unified-7d-reset": reset,
+    }, observed), [
+      { window: "7d", observed_at: "2026-12-01T00:00:00.000Z", utilization: 0, reset_at: "2026-12-01T01:00:00.000Z" },
+    ]);
+  }
+});
+
+test("an absent, expired, fractional or out-of-window reset is not reported", () => {
+  for (const bad of ["", String(observed / 1000), reset + ".5", String(observed / 1000 + 5 * 3600 + 301)]) {
+    assert.deepEqual(claudeLimits({
+      "anthropic-ratelimit-unified-5h-utilization": "0.1",
+      "anthropic-ratelimit-unified-5h-reset": bad,
+      "anthropic-ratelimit-unified-7d-utilization": "0.4",
+    }, observed), []);
+  }
+});
+
+test("a stuck limit report does not hold the turn or ack and is cancelled on shutdown", async (t) => {
+  const w = await world();
+  await deployment(w);
+  w.fake.modelSelection = { model: OPUS, thinking: "off" };
+  const { fetch } = globalThis;
+  let pending: AbortSignal | undefined;
+  let body: unknown;
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    if (url !== `${w.config.backend.url}/v1/claude-limits`) return fetch(url, init);
+    body = JSON.parse(String(init.body));
+    pending = init.signal!;
+    return new Promise<Response>((_, reject) => pending!.addEventListener("abort", () => reject(pending!.reason)));
+  });
+  const stop = await w.start(safeAnswer);
+  w.fake.push(ui(1, "simulate-limit"));
+  await until(() => acked(w.fake).includes(1));
+  const [turn] = w.fake.sent("POST", "/v1/turns/end") as TurnEndRequest[];
+  assert.equal(turn?.result, "done");
+  assert.equal(pending?.aborted, false);
+  await stop();
+  assert.equal(pending.aborted, true);
+  assert.doesNotMatch(JSON.stringify(body) + w.logs.join("\n"), /private-response/);
+});
+
+test("Claude bridge can repeat replies even when its model is marked", async () => {
+  const w = await world();
+  await deployment(w);
+  await writeFile(join(w.config.agentDir, "models.json"), JSON.stringify({
+    providers: { "claude-bridge": { models: [{ id: "claude-opus-5-5", promptGuidance: true }] } },
+  }));
+  w.fake.modelSelection = { model: OPUS, thinking: "off" };
+  await w.start(safeAnswer);
+  w.fake.push(ui(1, "simulate-repeated-replies"));
+  await until(() => acked(w.fake).includes(1));
+  assert.equal(w.fake.sent("POST", "/v1/agent/reply").length, 4);
+  const [end] = w.fake.sent("POST", "/v1/turns/end") as TurnEndRequest[];
+  assert.equal(end?.result, "done");
+});
+
+test("the bridge offers only undated Opus and Sonnet versions alongside the ordinary models", async () => {
   const w = await world();
   await deployment(w);
   await w.start(safeAnswer);
-  assert.deepEqual(await catalog(w.fake), [OPUS, OPUS_56, SONNET, `${PROVIDER}/${OTHER_MODEL}`, `${PROVIDER}/${MODEL}`].sort(), w.logs.join("\n"));
+  assert.deepEqual(await catalog(w.fake), [OPUS, OPUS_56, SONNET, SONNET_56, `${PROVIDER}/${OTHER_MODEL}`, `${PROVIDER}/${MODEL}`].sort(), w.logs.join("\n"));
+});
+
+test("the first report after a bridge upgrade keeps all saved choices and the waiting job alongside the newest two versions per family", async () => {
+  const w = await world();
+  await deployment(w);
+  const stop = await w.start(call => call.lastRole === "user"
+    ? { calls: [{ tool: "subagent_start", args: { name: "helper", purpose: "Check", prompt: "check", model: OPUS } }] }
+    : safeAnswer());
+  w.fake.push(ui(1, "start"));
+  await until(() => acked(w.fake).includes(1) && w.fake.selfEvents.length > 0);
+  await stop();
+
+  const path = join(w.config.home, "upgrade.ts");
+  await writeFile(path, `
+    import { bridge } from ${JSON.stringify(fixture)};
+    export default bridge([
+      "claude-opus-5-9", "claude-opus-5-5", "claude-opus-6-0", "claude-opus-5-6", "claude-opus-5-10",
+      "claude-sonnet-5-6", "claude-sonnet-5-7", "claude-sonnet-5-5", "claude-sonnet-5-8", "claude-sonnet-4-6",
+    ]);
+  `);
+  await deployment(w, {}, path);
+  w.fake.modelSelection = { model: SONNET_56, thinking: "off" };
+  w.fake.nightModelSelection = { model: OPUS_56, thinking: "off" };
+  w.fake.subAgentSelection = { model: SONNET, thinking: "off" };
+  const reports = () => w.fake.sent("PUT", "/v1/model-settings") as ModelCatalog[];
+  const before = reports().length;
+  await w.start(safeAnswer);
+  await until(() => reports().length > before);
+  const bridge = reports()[before]!.models.filter(model => model.provider === "claude-bridge");
+  assert.deepEqual(bridge.map(modelRef).sort(), [
+    OPUS, OPUS_56, SONNET, SONNET_56,
+    "claude-bridge/claude-opus-6-0", "claude-bridge/claude-opus-5-10",
+    "claude-bridge/claude-sonnet-5-8", "claude-bridge/claude-sonnet-5-7",
+  ].sort());
 });
 
 for (const [label, env] of [
@@ -97,7 +210,7 @@ test("the bridge stays in the model catalog after the main session reloads a mem
   w.fake.push(ui(1, "hello"));
   await until(() => acked(w.fake).includes(1));
   assert.match(w.calls.at(-1)?.systemPrompt ?? "", /Memory extension loaded\./);
-  assert.deepEqual((await catalog(w.fake)).filter((ref) => ref.startsWith("claude-bridge/")), [OPUS, OPUS_56, SONNET]);
+  assert.deepEqual((await catalog(w.fake)).filter((ref) => ref.startsWith("claude-bridge/")), [OPUS, OPUS_56, SONNET, SONNET_56]);
 });
 
 test("when Opus 5.6 is missing, 5.5 stays available but never replaces the saved 5.6 choice", async () => {
@@ -111,7 +224,7 @@ test("when Opus 5.6 is missing, 5.5 stays available but never replaces the saved
   w.fake.modelSelection = { model: OPUS_56, thinking: "off" };
   await w.start(safeAnswer);
   assert.deepEqual((await catalog(w.fake)).filter((ref) => ref.startsWith("claude-bridge/")), [OPUS, SONNET]);
-  assert.match(w.logs.join("\n"), /Claude bridge.*claude-opus-5-6/);
+  assert.doesNotMatch(w.logs.join("\n"), /Claude bridge.*did not register/);
   w.fake.push(ui(1, "hello"));
   await until(() => acked(w.fake).includes(1));
   const [turn] = w.fake.sent("POST", "/v1/turns/end") as TurnEndRequest[];

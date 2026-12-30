@@ -8,17 +8,19 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import type { AgentResponse, AgentStatus, RecordRow, RecordTurn, ScheduleEntry, SubAgent } from "@penelope/contract";
+import type { AgentResponse, AgentStatus, ModelSelection, RecordRow, RecordTurn, ScheduleEntry, SubAgent } from "@penelope/contract";
 
 import { allowMemoryEdit, MEMORY_TURN, type MemoryScene, memoryScene } from "./memory.ts";
 
 export type Scene = {
+  usage?: "ordinary" | "day2" | "none" | "fail" | "unpriced" | "local";
   agent: AgentResponse;
   status?: AgentStatus;
   conversationUrl?: string;
   agents?: SubAgent[];
   schedules?: ScheduleEntry[];
   unworn?: boolean;
+  subAgentSelection?: ModelSelection;
   /** The rows of the activity record's list, in any order. */
   record: RecordRow[];
   /** The turns of the nightly switch: on the night's page only, never rows of the list (docs/ui-api.md). */
@@ -27,7 +29,6 @@ export type Scene = {
   unseen: number;
   /** When the owner opened the record before, as POST /api/record/seen answers. */
   previousSeenAt: string;
-
 };
 
 const FACES = ["neutral", "happy", "laughing", "surprised", "thinking", "worried", "sad", "sleepy", "angry"];
@@ -227,6 +228,40 @@ function ordinary(now: number): Scene {
   };
 }
 
+function summaryNight(now: number, state: "partial" | "skipped" | "idle"): Scene {
+  const scene = ordinary(now);
+  const { at } = clock(now);
+  const night = scene.record.find((row) => row.kind === "night")!;
+  const done = { result: "done" } as const;
+  const failed = { result: "failed", reason: "時間切れ" } as const;
+  if (state === "partial") {
+    scene.memory = memoryScene(now, "summary", { id: night.id, daysBefore: 0 });
+    allowMemoryEdit(scene.memory);
+    const step = { id: night.id, stage: "summarizer" } as const;
+    const day = turnRow("t-day", at(3, 9), 30, { night: step });
+    const week = turnRow("t-week", at(3, 10), 55, { night: step, ...failed });
+    scene.nightTurns.push(day, week);
+    night.seconds = 660;
+    night.ended_at = at(3, 11);
+    const change = { files: 1, added: 3, removed: 0 };
+    night.stages.summarizer = { result: "failed", reason: "週の要約が時間切れ", memory_change: change, turns: [
+      { ...done, turn_id: day.id, memory_change: change },
+      { ...failed, turn_id: week.id, memory_change: { files: 0, added: 0, removed: 0 } },
+    ] };
+  } else if (state === "skipped") {
+    night.stages.verifier = failed;
+    Object.assign(scene.nightTurns.find((turn) => turn.night?.stage === "verifier")!, failed);
+    night.stages.summarizer = { result: "skipped", turns: [] };
+  } else {
+    night.stages.summarizer = { ...done, turns: [] };
+  }
+  if (state !== "idle") {
+    night.result = "failed";
+    night.failed_at = night.ended_at;
+  }
+  return scene;
+}
+
 function withMemory(now: number, state: "normal" | "over" | "broken" | "empty" = "normal"): Scene {
   const memory = memoryScene(now, state);
   const c = clock(now);
@@ -288,6 +323,14 @@ export const scenes: Record<string, SceneDef> = {
       status: { sleep: { state: "falling_asleep", wake_at: new Date(now + 3_600_000).toISOString() }, sleepiness: 80, awake_seconds: 43_200, mood: "ひと休み" },
     }),
   },
+  "sub-agent-missing": {
+    about: "settings: the saved sub-agent model is no longer offered",
+    make: (now) => ({ ...ordinary(now), subAgentSelection: { model: "example/iris-mini", thinking: "high" } }),
+  },
+  "sub-agent-bridge-missing": {
+    about: "settings: the saved Claude bridge model is unavailable",
+    make: (now) => ({ ...ordinary(now), subAgentSelection: { model: "claude-bridge/iris", thinking: "high" } }),
+  },
   "wardrobe-unworn": {
     about: "settings: the wardrobe has outfits but none is worn; outfit and pose trials differ",
     make: (now) => ({ ...ordinary(now), unworn: true }),
@@ -301,6 +344,9 @@ export const scenes: Record<string, SceneDef> = {
   "memory-edit-worktree": { about: "memory: the agent is still writing the topic file", make: (now) => withMemoryEditing(now, "worktree") },
   "memory-edit-limit": { about: "memory: always.md is at its per-file limit", make: (now) => withMemoryEditing(now, "limit") },
   "memory-read-only": { about: "memory: editing is disabled for this deployment", make: withMemory },
+  "summary-partial": { about: "one summary job failed", make: (now) => summaryNight(now, "partial") },
+  "summary-skipped": { about: "verification failed, so summaries were skipped", make: (now) => summaryNight(now, "skipped") },
+  "summary-idle": { about: "no summary jobs were due", make: (now) => summaryNight(now, "idle") },
   "memory-review": {
     about: "a weekly review with two curator turns, an over-target prompt layer and dropped records",
     make: (now) => {
@@ -329,6 +375,12 @@ export const scenes: Record<string, SceneDef> = {
       };
     },
   },
+  usage: { about: "a model change, a busy day and an idle day", make: (now) => ({ ...ordinary(now), usage: "ordinary" }) },
+  "usage-day2": { about: "the second day of usage records", make: (now) => ({ ...ordinary(now), usage: "day2" }) },
+  "usage-none": { about: "no usage recorded yet", make: (now) => ({ ...ordinary(now), usage: "none" }) },
+  "usage-fail": { about: "usage unavailable", make: (now) => ({ ...ordinary(now), usage: "fail" }) },
+  "usage-unpriced": { about: "eight days with an unpriced model", make: (now) => ({ ...ordinary(now), usage: "unpriced" }) },
+  "usage-local": { about: "only an unpriced local model", make: (now) => ({ ...ordinary(now), usage: "local" }) },
   failures: {
     about: "a failed turn, a failed job, a night whose curator failed, a missed night; 3 unseen",
     make: (now) => {

@@ -35,6 +35,7 @@
 | Sentinel の CA の公開の証明書（`/etc/penelope/ca/`） | 読み取り | — | — | — |
 | ServiceAccount の token（projected、元のクラスタの外では Secret。下の「ServiceAccount の token」） | — | 読み取り | 読み取り | 読み取り（家を有効にした配置のみ） |
 | 受信の鍵の Secret | — | — | — | 読み取り |
+| Signal の送り口の socket（emptyDir、Signal のプラグインを使う配置だけ。[receivers.md](receivers.md) の「Signal のプラグイン」） | — | — | 読み書き | 読み書き |
 | オーナーの skill（例 `/skills`、配置が置く） | 読み取り | — | — | — |
 | オーナーの Pi 拡張（例 `/etc/penelope/extensions`、任意） | 読み取り | — | — | — |
 | コネクタの文書（`/etc/penelope/connectors/`、配置が置く） | 読み取り | — | — | — |
@@ -50,10 +51,11 @@
 | 2 | 記憶の `skills/` | エージェント |
 | 3 | `/opt/penelope/skills/`（sandbox の image の中。リポジトリの `packages/runner/image/skills/`）。配置は `PENELOPE_IMAGE_SKILLS` で一覧に載せるものを選べる | このリポジトリ |
 
-- sandbox の `PENELOPE_IMAGE_SKILLS` が未設定なら、image の skill はすべて一覧の対象になる。設定する場合は `goals,self-portrait` のように名前（`SKILL.md` が入っているディレクトリ名）をカンマで区切る。名前の前後の空白と空の項目は無視し、空の値なら image の skill を 1 つも載せない。image にない名前は runner のログに出して飛ばす。
-- `disable-model-invocation: true` の skill は設定にかかわらずプロンプトの一覧には出ない。`house` はこの印を持ち、家を有効にした配置のコネクタ文書が `/opt/penelope/skills/house/SKILL.md` を指す。
+- image に skill を足すときは、共通のものには印を付けず、特定のサービスや接続が要るものには `disable-model-invocation: true` を付ける。使う配置はコネクタの文書から `/opt/penelope/skills/slack/SKILL.md` のようにパスで指す。
+- sandbox の `PENELOPE_IMAGE_SKILLS` が未設定なら、印のない image の skill がすべて一覧の対象になる。設定する場合は `goals,self-portrait` のように名前（`SKILL.md` が入っているディレクトリ名）をカンマで区切る。名前の前後の空白と空の項目は無視し、空の値なら image の skill を 1 つも載せない。image にない名前は runner のログに出して飛ばす。
+- 印のある skill は、名前を設定に含めてもプロンプトの一覧には出ない。
 - この選択は本人・サブエージェントのセッションに適用し、拡張の読み直し後も保つ。照合係・整理係は skill を読み込まない。オーナーと記憶の skill は絞らない。一覧に載らない skill も image の中に残り、ファイルは読める（[ADR-0042](adr/0042-select-image-skills-per-deployment.md)）。
-- image の skill は、image の道具の使い方（`slack`・`sd-webui`・`a2a`・`github`・`x-search`・`wardrobe` など）と、どの配置にも同じ skill（`self-portrait`・`goals`）である。配置の値は持たず、それは配置のコネクタの文書にある。image の skill とコネクタは名前で突き合わせない。
+- image の skill は、image の道具の使い方（`slack`・`signal`・`sd-webui`・`a2a`・`github`・`x-search`・`wardrobe` など）と、どの配置にも同じ skill（`self-portrait`・`goals`）である。配置の値は持たず、それは配置のコネクタの文書にある。image の skill とコネクタは名前で突き合わせない。
 - コネクタの文書は `<名前>.md` の並びで、runner は `PENELOPE_CONNECTORS_DIR` が指す場所から読み、一覧をシステムプロンプトに出す（[sentinel-config.md](sentinel-config.md) の「コネクタの文書」）。未設定なら `/etc/penelope/connectors` を読む。読み取り専用で mount する。ディレクトリが無ければ、runner は一覧を出さずに起動する。
 - 自分で作った VM への ssh の鍵は、エージェントが HOME に自分で作る（[ADR-0021](adr/0021-her-own-ssh-key-in-home-for-the-vms-she-makes.md)）。配置は ssh の鍵も ssh-agent も置かない。ssh の接続は、ほかの外向きと同じく Sentinel へ向け直され、既定の扱いに従う。
 - オーナーのノードに入る ssh の鍵は、期限付きの許可の申請ごとに CLI `access` が作り、メモリの上の `/run/penelope/access` にだけ置く（[ADR-0138](adr/0138-ask-the-owner-for-time-limited-access-and-answer-outside-the-pod.md)）。HOME には置かない（[access.md の「秘密鍵の置き場」](access.md#秘密鍵の置き場)）。
@@ -216,11 +218,11 @@ Pod の中のコンテナは網の名前空間を共有するので、TCP の待
 | --- | --- | --- |
 | backend | 取り込み口、sandbox 向けの口、コンソールの口（有効にした配置のみ） | Pod の外から呼ばれる口（UI 向けの API、A2A の受け口、ほかの配置から服を足し、たんすの服の一覧を読む `/gifts/outfits`）。設定があるときだけ別のポートで metrics |
 | Sentinel | なし（管理口は承認とともに足す。未実装） | 向け直しの受け口（直に届いた通信は断る）。名前解決の受け口は UDP と TCP で待ち受け、直に届いた問い合わせも中継して記録する |
-| receivers | なし | Pod の外から呼ばれる口（webhook の受け口。[receivers.md](receivers.md) の「HTTP の口」） |
+| receivers | Signal の送り口（使う配置だけ） | Pod の外から呼ばれる口（webhook の受け口。[receivers.md](receivers.md) の「HTTP の口」） |
 | sandbox | — | sandbox の自由（loopback は止めない） |
 
 - TCP で待ち受ける Pod の外から呼ばれる口は、Pod の外から届くのと同じ確かめ（ログインのセッション、ServiceAccount の token、webhook の署名）を通す。sandbox からも loopback で届くが、扱いは外から届くのと同じである。
-- metrics は `PENELOPE_METRICS_LISTEN` で開く。[ADR-0072](adr/0072-number-only-metrics-and-backups-after-sleep.md) に従い、metrics は認証せず、Ingress には載せない。Pod の metrics ポートに届くものは、sandbox の loopback を含め、[数だけ](backend.md#metrics)を読める。
+- metrics は `PENELOPE_METRICS_LISTEN` で開く。[ADR-0072](adr/0072-number-only-metrics-and-backups-after-sleep.md) に従い、metrics は認証せず、Ingress には載せない。Pod の metrics ポートに届く者は、sandbox の loopback を含め、[数とラベル](backend.md#metrics)を読める。[ADR-0150](adr/0150-expose-model-usage-totals-and-claude-limits-in-metrics.md) の使用量の累計にはモデル ID・使いみち・種類、Claude の使用率とリセット時刻には枠のラベルが付く。
 
 未決:
 

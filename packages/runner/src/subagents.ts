@@ -12,15 +12,16 @@
 // notice survives the runner stopping and is sent again with the same id.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { type ModelRuntime, parseFrontmatter, SessionManager } from "@earendil-works/pi-coding-agent";
-import { type HeartbeatSubAgent, isSubAgentName, type SubAgentNotice, type SubAgentStopReason, type TurnEndRequest } from "@penelope/contract";
+import { type HeartbeatSubAgent, isSubAgentName, modelRef, type ModelSelection, type SubAgentNotice, type SubAgentStopReason, type TurnEndRequest } from "@penelope/contract";
 import type { Backend } from "@penelope/sandbox-client";
 
 import type { Config } from "./config.ts";
 import type { Connector } from "./connectors.ts";
+import type { SubAgentChoice } from "./model-settings.ts";
 import { Outbox, type Pending, summaryLine } from "./outbox.ts";
 import { type Assistant, lastAssistant, modelError, newSessionFileIn, openSession, type OpenSession, type PiSetup, requestError } from "./pi.ts";
 import { type Places, subAgentSystemPrompt } from "./prompts.ts";
@@ -30,7 +31,7 @@ import { errorMessage } from "./util.ts";
 export type SubAgentState = "running" | "waiting" | "closed";
 
 /** What agent.json keeps of a sub-agent. */
-export interface SubAgentRecord {
+export interface SubAgentRecord extends Partial<ModelSelection> {
   name: string;
   purpose: string;
   cwd: string;
@@ -56,12 +57,22 @@ export class SubAgentError extends Error {
   }
 }
 
-export interface StartRequest {
+export interface StartRequest extends Partial<ModelSelection> {
   name: string;
   purpose: string;
   prompt: string;
   role?: string;
   cwd?: string;
+}
+
+type Changes = { [K in keyof ModelSelection]?: ModelSelection[K] | null };
+
+function choice({ record, session }: Live, fallback: SubAgentChoice): SubAgentChoice {
+  const keepSession = record.model === undefined && fallback.keepSession === true;
+  const current = session?.session.model;
+  const model = record.model ?? (keepSession && current ? modelRef(current) : fallback.model);
+  const thinking = record.thinking ?? fallback.thinking;
+  return { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), keepSession };
 }
 
 export interface SubAgentsOptions {
@@ -85,6 +96,9 @@ interface Live {
   session?: OpenSession;
   /** The run it is in. */
   run?: Promise<void>;
+  choice?: SubAgentChoice;
+  sending?: boolean;
+  admission?: Promise<void>;
   closing: boolean;
 }
 
@@ -92,7 +106,7 @@ interface Live {
 const ROLE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** How a turn went, as the turn's end tells it (docs/sandbox-api.md). */
-type Outcome = Pick<TurnEndRequest, "result" | "reason">;
+type Outcome = Required<Pick<TurnEndRequest, "result">> & Pick<TurnEndRequest, "reason">;
 
 const textOf = (message: Assistant | undefined) =>
   (message?.content ?? [])
@@ -180,6 +194,22 @@ export class SubAgents {
     return paths.sort();
   }
 
+  *modelOverrides(): Iterable<string> {
+    for (const { record } of this.agents.values()) {
+      if (record.state !== "closed" && record.model) yield record.model;
+    }
+  }
+
+  models() {
+    return this.setup.turnModels.subAgentModels();
+  }
+
+  private async checkModel(ref: string): Promise<void> {
+    const { models } = await this.models();
+    const refs = models.map(modelRef);
+    if (!refs.includes(ref)) throw new SubAgentError(`Model ${ref} is unavailable. Available models: ${refs.join(", ") || "none"}.`);
+  }
+
   /** Starts a sub-agent and returns once its run has begun. */
   async start(request: StartRequest): Promise<string> {
     const pause = this.pauseSignal();
@@ -189,11 +219,15 @@ export class SubAgents {
         `${JSON.stringify(name)} cannot be a sub-agent's name: a name is lowercase letters, digits and "-", starts with a letter or a digit, is at most 63 characters long, and is not "main".`,
       );
     }
-    if (this.agents.has(name) || this.starting.has(name)) {
-      throw new SubAgentError(`There has been a sub-agent named ${name}; a name is used once, closed sub-agents' included.`);
-    }
+    const dir = this.outbox.dir(name);
+    const taken = () => new SubAgentError(`There has been a sub-agent named ${name}; a name is used once, closed sub-agents' included.`);
+    if (this.agents.has(name) || this.starting.has(name)) throw taken();
     this.starting.add(name);
     try {
+      const existing = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (existing) throw taken();
       let cwd: string;
       if (request.cwd !== undefined) {
         cwd = resolve(this.config.home, request.cwd);
@@ -204,15 +238,11 @@ export class SubAgents {
         cwd = join(this.config.home, "agents", name);
       }
       const role = await this.role(request.role);
+      if (request.model !== undefined) await this.checkModel(request.model);
+      pause.throwIfAborted();
       if (request.cwd === undefined) await mkdir(cwd, { recursive: true });
-
-      const dir = this.outbox.dir(name);
       await this.outbox.prepare();
-      try {
-        await mkdir(dir);
-      } catch {
-        throw new SubAgentError(`There has been a sub-agent named ${name}; a name is used once, closed sub-agents' included.`);
-      }
+      await mkdir(dir);
       const record: SubAgentRecord = {
         name,
         purpose,
@@ -226,10 +256,12 @@ export class SubAgents {
       };
       const live = this.live(record);
       live.session = await this.open(record, role.file);
-      this.agents.set(name, live);
-      await this.outbox.save(record);
-      await this.status(live, false);
-      this.begin(live, request.prompt, pause);
+      try {
+        await this.begin(live, request.prompt, pause, request);
+      } catch (error) {
+        await live.session.close();
+        throw new SubAgentError(`Could not start ${name}: ${errorMessage(error)} Its directory reserves the name. Choose a different name.`);
+      }
       return `Started ${name}, working in ${cwd}.${role.note ? ` ${role.note}` : ""}`;
     } finally {
       this.starting.delete(name);
@@ -237,25 +269,42 @@ export class SubAgents {
   }
 
   /** Sends more words to a waiting sub-agent; returns once its run has begun. */
-  async send(name: string, text: string): Promise<string> {
+  async send({ name, text, ...changes }: Changes & { name: string; text: string }): Promise<string> {
     const pause = this.pauseSignal();
     const live = this.find(name);
-    const busy = () => new SubAgentError(`${name} is running; words go only to a sub-agent that has stopped and is waiting.`);
-    if (live.record.state !== "waiting") throw busy();
-    if (!live.session) {
-      const role = await this.role(live.record.role);
-      if (!live.session) live.session = await this.open(live.record, role.file);
+    if (live.record.state !== "waiting" || live.sending || live.closing) {
+      throw new SubAgentError(`${name} is running; words go only to a sub-agent that has stopped and is waiting.`);
     }
-    if (live.record.state !== "waiting" || live.closing) throw busy();
-    this.begin(live, text, pause);
-    return `Sent to ${name}; it is running.`;
+    live.sending = true;
+    try {
+      if (changes.model != null) await this.checkModel(changes.model);
+      if (live.closing) throw new SubAgentError(`${name} is being closed.`);
+      if (!live.session) {
+        const role = await this.role(live.record.role);
+        const session = await this.open(live.record, role.file);
+        if (live.closing) {
+          await session.close();
+          throw new SubAgentError(`${name} is being closed.`);
+        }
+        live.session = session;
+      }
+      await this.begin(live, text, pause, changes);
+      return `Sent to ${name}; it is running.`;
+    } finally {
+      delete live.sending;
+    }
   }
 
   /** The sub-agents that are not closed. */
-  list(): { name: string; state: SubAgentState; purpose: string; cwd: string }[] {
+  async list() {
+    const fallback = await this.setup.turnModels.subAgentDefault();
     return [...this.agents.values()]
       .filter((live) => live.record.state !== "closed")
-      .map(({ record }) => ({ name: record.name, state: record.state, purpose: record.purpose, cwd: record.cwd }));
+      .map(live => {
+        const { name, state, purpose, cwd } = live.record;
+        const { model, thinking } = state === "running" ? live.choice ?? live.record : choice(live, fallback);
+        return { name, state, purpose, cwd, model: model ?? null, thinking: thinking ?? null };
+      });
   }
 
   /** The open sub-agents whose current state has a known start time. */
@@ -272,6 +321,7 @@ export class SubAgents {
     const live = this.find(name);
     if (live.closing) throw new SubAgentError(`${name} is being closed.`);
     live.closing = true;
+    if (live.admission) await live.admission;
     if (live.run) {
       await live.session?.session.abort();
       await live.run;
@@ -365,37 +415,71 @@ export class SubAgents {
     return openSession(setup, prompt, SessionManager.open(record.session, dir, record.cwd), record.cwd);
   }
 
-  private begin(live: Live, input: string, pause: AbortSignal): void {
-    pause.throwIfAborted();
-    const run = this.run(live, input, pause).catch((error: unknown) => this.log(`sub-agent ${live.record.name}: ${errorMessage(error)}`));
+  private async begin(live: Live, input: string, pause: AbortSignal, changes: Changes): Promise<void> {
+    const admission = this.admit(live, input, pause, changes);
+    // Close, shutdown and notice receipts wait for the commit or rollback. Only the tool gets the error.
+    live.admission = admission.catch(() => {});
+    this.track(live.admission);
+    try {
+      await admission;
+    } finally {
+      delete live.admission;
+    }
+  }
+
+  private async admit(live: Live, input: string, pause: AbortSignal, changes: Changes): Promise<void> {
+    const stop = AbortSignal.any([this.stopped.signal, pause]);
+    stop.throwIfAborted();
+    const turnId = randomUUID();
+    const next: SubAgentRecord = { ...live.record, state: "running", since: new Date().toISOString(), turn: turnId };
+    if (changes.model === null) delete next.model;
+    else if (changes.model !== undefined) next.model = changes.model;
+    if (changes.thinking === null) delete next.thinking;
+    else if (changes.thinking !== undefined) next.thinking = changes.thinking;
+    const first = !this.agents.has(next.name);
+    await this.outbox.save(next).catch((error: unknown) => {
+      throw new SubAgentError(`Could not save the run of ${next.name}: ${errorMessage(error)}`);
+    });
+    if (live.closing || stop.aborted) {
+      await this.outbox.save(first ? { ...live.record, state: "closed" } : live.record);
+      throw new SubAgentError(`Run of ${next.name} cancelled before it started.`);
+    }
+    live.record = next;
+    delete live.choice;
+    if (first) this.agents.set(next.name, live);
+    const run = this.run(live, input, pause, turnId, first).catch((error: unknown) => this.log(`sub-agent ${next.name}: ${errorMessage(error)}`));
     live.run = run;
     this.track(run.finally(() => {
       if (live.run === run) delete live.run;
     }));
   }
 
-  /** One run: from `input` until it stops. Its state is running from the call on. */
-  private async run(live: Live, input: string, pause: AbortSignal): Promise<void> {
+  private async run(live: Live, input: string, pause: AbortSignal, turnId: string, first: boolean): Promise<void> {
     const { record } = live;
-    const turnId = randomUUID();
-    record.state = "running";
-    record.since = new Date().toISOString();
-    record.turn = turnId;
-    await this.outbox.save(record);
-    const { session } = live.session!;
+    if (first) await this.status(live, false);
+    const opened = live.session!;
+    const { session } = opened;
+    const loop = opened.beginTurn();
     const turn = new Turn(turnId, session, live.backend, live.activities, this.log, pause);
     let reason: SubAgentStopReason = "stopped";
     let text = "";
     let cancelled = false;
     try {
       const stop = AbortSignal.any([this.stopped.signal, pause]);
-      if (!stop.aborted) await this.setup.turnModels.prepare(session, stop);
+      let problem: string | undefined;
+      if (!stop.aborted) {
+        live.choice = choice(live, await this.setup.turnModels.subAgentDefault(stop));
+        if (!stop.aborted && !live.closing) problem = await this.setup.turnModels.applySubAgent(session, live.choice, stop);
+      }
       if (stop.aborted || live.closing) {
         cancelled = true;
+      } else if (problem) {
+        [reason, text] = ["failed", problem];
       } else {
         await session.prompt(input);
         const last = lastAssistant(session.messages);
-        if (last?.stopReason === "aborted") cancelled = true;
+        if (last?.stopReason === "aborted" || (live.closing && loop.reason)) cancelled = true;
+        else if (loop.reason) [reason, text] = ["failed", loop.reason];
         else if (last?.stopReason === "error") [reason, text] = ["failed", modelError(last, "The model's request failed.")];
         else text = textOf(last);
       }
@@ -403,6 +487,7 @@ export class SubAgents {
       [reason, text] = ["failed", requestError(session.model, error)];
     } finally {
       turn.stopRecording();
+      if (loop.reason) session.clearQueue();
     }
     // Cut by the runner stopping: the next runner ends the turn and tells the main agent.
     if (!pause.aborted && this.stopped.signal.aborted && (cancelled || reason === "failed")) return;
@@ -422,6 +507,7 @@ export class SubAgents {
       delete record.turn;
       await this.outbox.save(record);
     }
+    await opened.finishTurn(outcome.result);
     await turn.end(outcome);
     if (!live.closing) this.deliver(live);
   }
@@ -439,7 +525,10 @@ export class SubAgents {
     const task = this.outbox.deliver(live.record.pending, {
       send: (notice) => live.backend.selfEvent(notice),
       failed: (notice, error) => this.log(`notice ${notice.id} not sent: ${errorMessage(error)}`),
-      accepted: () => this.outbox.save(live.record),
+      accepted: async () => {
+        if (live.admission) await live.admission;
+        await this.outbox.save(live.record);
+      },
     });
     if (task) this.track(task);
   }

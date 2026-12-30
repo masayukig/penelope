@@ -1,11 +1,13 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { type ClaudeLimitReportRequest, modelRef } from "@penelope/contract";
+import type { Backend, Without } from "@penelope/sandbox-client";
 
 export const CLAUDE_BRIDGE_PROVIDER = "claude-bridge";
-export const CLAUDE_BRIDGE_MODELS = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"] as const;
 const ENTRYPOINT = "/opt/penelope/runner/claude-bridge/node_modules/pi-claude-bridge/src/index.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -66,6 +68,55 @@ export async function bridgeExtensionPath(config: ClaudeBridgeConfig | undefined
 
 export function isBridgeModel(ref: string): boolean {
   return ref.startsWith(`${CLAUDE_BRIDGE_PROVIDER}/`);
+}
+
+export function bridgeModels(models: readonly Model<Api>[], selected: ReadonlySet<string> = new Set()): Model<Api>[] {
+  const bridge = models.filter(model => model.provider === CLAUDE_BRIDGE_PROVIDER && model.api === CLAUDE_BRIDGE_PROVIDER);
+  return ["opus", "sonnet"].flatMap(family => {
+    const pattern = new RegExp(`^claude-${family}-(\\d+)-(\\d+)$`);
+    const versions = bridge.flatMap(model => {
+      const match = pattern.exec(model.id);
+      return match ? [{ model, major: Number(match[1]), minor: Number(match[2]) }] : [];
+    });
+    versions.sort((a, b) => b.major - a.major || b.minor - a.minor);
+    return versions.filter(({ model }, index) => index < 2 || selected.has(modelRef(model))).map(({ model }) => model);
+  });
+}
+
+export function claudeLimits(headers: Record<string, string>, observed: number): Without<ClaudeLimitReportRequest>[] {
+  const limits: Without<ClaudeLimitReportRequest>[] = [];
+  for (const window of ["5h", "7d"] as const) {
+    const prefix = `anthropic-ratelimit-unified-${window}-`;
+    const ratio = headers[prefix + "utilization"]?.trim();
+    const seconds = headers[prefix + "reset"]?.trim();
+    if (!ratio || !/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(ratio) || !seconds || !/^\d+$/.test(seconds)) continue;
+    const utilization = Number(ratio);
+    const reset = Number(seconds);
+    const duration = window === "5h" ? 5 * 3600 : 7 * 86400;
+    if (!Number.isFinite(utilization) || utilization > 1.5 || !Number.isSafeInteger(reset) || reset <= 0 ||
+        reset * 1000 <= observed || reset * 1000 > observed + (duration + 300) * 1000) continue;
+    limits.push({
+      window, observed_at: new Date(observed).toISOString(), utilization: Math.min(utilization, 1),
+      reset_at: new Date(reset * 1000).toISOString(),
+    });
+  }
+  return limits;
+}
+
+export function claudeLimitExtension(backend: Backend, stop: AbortSignal): ExtensionFactory {
+  return (pi) => {
+    pi.on("after_provider_response", (event, ctx) => {
+      try {
+        if (stop.aborted || ctx.model?.provider !== CLAUDE_BRIDGE_PROVIDER) return;
+        for (const limit of claudeLimits(event.headers, Date.now())) {
+          const signal = AbortSignal.any([stop, AbortSignal.timeout(5_000)]);
+          void backend.reportClaudeLimit(limit, signal).catch(() => {});
+        }
+      } catch {
+        // Pi waits for this handler. Never propagate provider data through an extension error.
+      }
+    });
+  };
 }
 
 const failure = {
