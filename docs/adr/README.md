@@ -18,7 +18,7 @@ Status の「未実装」は、Accepted の決定、またはその項のうち�
 | 0010 | [人は GitHub OAuth で、A2A の送り手は ServiceAccount の token で確かめる](0010-github-oauth-for-people-tokenreview-for-a2a.md) | Accepted（一部を ADR-0018 で置き換え） |
 | 0011 | [sandbox の image は開発の一式を持ち、汎用のユーザーの HOME で作業する](0011-a-full-dev-image-and-a-generic-user-home.md) | Accepted |
 | 0012 | [なつみベースのペネロペからは、並べて立ち上げてから切り替え、戻せる形を保つ](0012-move-penelope-side-by-side-and-keep-a-way-back.md) | Accepted |
-| 0013 | [出来事の中身は backend が `/sources` に追記し、ターンには要約と場所だけを渡す](0013-event-contents-in-sources-and-summaries-in-turns.md) | Accepted（一部を [ADR-0055](0055-show-unfinished-work-in-heartbeats.md) と [ADR-0069](0069-sleep-by-her-own-call-until-a-wake-time.md)・[ADR-0104](0104-carry-events-with-other-turn-input.md) で置き換え） |
+| 0013 | [出来事の中身は backend が `/sources` に追記し、ターンには要約と場所だけを渡す](0013-event-contents-in-sources-and-summaries-in-turns.md) | Accepted（一部を [ADR-0055](0055-show-unfinished-work-in-heartbeats.md) と [ADR-0069](0069-sleep-by-her-own-call-until-a-wake-time.md)・[ADR-0104](0104-carry-events-with-other-turn-input.md)・[ADR-0157](0157-choose-both-batch-waits-once-per-batch.md) で置き換え） |
 | 0014 | [sandbox の loopback は sandbox に任せ、Pod の中の口は Unix socket だけで待ち受ける](0014-sandbox-loopback-left-open-and-pod-ports-on-unix-sockets.md) | Accepted |
 | 0015 | [終わったターンは、モデルに送る直前に機械的に畳み、セッションの記録は書き換えない](0015-fold-ended-turns-before-they-are-sent.md) | Accepted（一部を ADR-0031 と [ADR-0071](0071-skip-the-fold-request-after-turns-without-tools.md)、[ADR-0077](0077-keep-folded-tool-calls-as-tool-messages.md)、[ADR-0129](0129-keep-todays-findings-in-turn-text.md)、[ADR-0135](0135-keep-skill-and-memory-reads-in-folded-turns.md) で置き換え） |
 | 0016 | [最初の Web UI からアバターを表情ごとの絵で出し、アバターは 1 つの部品に閉じる](0016-show-the-avatar-and-expression-from-the-first-web-ui.md) | Accepted（一部を [ADR-0078](0078-route-replies-through-the-house.md) で置き換え） |
@@ -42,7 +42,7 @@ Status の「未実装」は、Accepted の決定、またはその項のうち�
 | 0034 | [オーナーが送った画像も backend が写し、会話の履歴の行に結び付ける](0034-images-the-owner-sends-copied-by-the-backend.md) | Superseded by [ADR-0078](0078-route-replies-through-the-house.md) and [ADR-0079](0079-open-resident-pages-from-the-house.md) |
 | 0035 | [道具の使い方とどの配置にも同じ skill は sandbox の image に skill として入れ、オーナー・記憶の後に並べる](0035-tool-usage-and-shared-skills-as-image-skills.md) | Accepted（一部を ADR-0042 で置き換え） |
 | 0036 | [アバターは記憶の中で育て、最初の 1 回だけ backend が選んだアバターを写す](0036-the-avatar-grown-in-memory-copied-once-by-the-backend.md) | Accepted（一部を [ADR-0092](0092-keep-a-wardrobe-in-memory-and-wear-one-outfit.md) と [ADR-0120](0120-keep-the-wardrobe-and-poses-in-the-backend-out-of-memory.md) で置き換え） |
-| 0037 | [main への push ごとに image を `main` の tag で出し、脆弱性対応の係の PR がマージされたらすぐにパッチ版を出す](0037-a-main-image-to-scan-and-a-vulnerability-fix-released-at-once.md) | Accepted |
+| 0037 | [main への push ごとに image を `main` の tag で出し、脆弱性対応の係の PR がマージされたらすぐにパッチ版を出す](0037-a-main-image-to-scan-and-a-vulnerability-fix-released-at-once.md) | Accepted（一部を [ADR-0158](0158-pin-the-sandbox-base-by-index-digest.md) で置き換え） |
 | 0038 | [活動の記録は backend が 1 行の要約として持ち、ターンの結果と夜の段の結果を runner が知らせる](0038-the-activity-record-kept-as-one-line-summaries-by-the-backend.md) | Accepted（一部を ADR-0044 と [ADR-0069](0069-sleep-by-her-own-call-until-a-wake-time.md)・[ADR-0137](0137-talk-to-the-main-session-from-a-console-in-the-backend-container.md)・[ADR-0148](0148-show-daily-model-usage-and-estimated-cost-on-the-personal-page.md)・[ADR-0154](0154-carry-recent-events-and-routines-into-the-main-session.md) で置き換え） |
 | 0039 | [Pi 拡張はオーナーの置き場と記憶から本人のセッションだけに読み込む](0039-load-owner-and-memory-extensions-in-the-main-session.md) | Accepted（一部を [ADR-0110](0110-load-owner-extensions-in-sub-agent-sessions.md) で置き換え） |
 | 0040 | [Signal は receivers のプラグインが signal-cli の JSON-RPC で受け、送り口は Sentinel から Unix socket で届ける](0040-signal-through-signal-cli-in-a-receivers-plugin-with-a-send-socket.md) | Accepted |
@@ -160,6 +160,8 @@ Status の「未実装」は、Accepted の決定、またはその項のうち�
 | 0153 | [印の付いたモデルがツールを呼び続けたら、runner がターンを終える](0153-stop-tool-loops-for-marked-models.md) | Accepted |
 | 0154 | [夜に日記を要約し、最近の出来事と習慣を本体のセッションに引き継ぐ](0154-carry-recent-events-and-routines-into-the-main-session.md) | Accepted |
 | 0155 | [日中の会話では本人が返事と引き受ける仕事を決め、裏方がその仕事をする](0155-separate-the-residents-voice-from-background-work.md) | Accepted |
-| 0156 | [家に戻せるのはオーナーだけとし、初回登録時に家を離れた状態を選べるようにする](0156-only-the-owner-can-bring-an-agent-back-and-agents-can-start-outside.md) | Accepted（未実装） |
+| 0156 | [家に戻せるのはオーナーだけとし、初回登録時に家を離れた状態を選べるようにする](0156-only-the-owner-can-bring-an-agent-back-and-agents-can-start-outside.md) | Accepted |
+| 0157 | [一括配送の二つの待ち時間をバッチごとに一度ずつ独立に選ぶ](0157-choose-both-batch-waits-once-per-batch.md) | Accepted |
+| 0158 | [sandbox の重い依存を別の image に分け、index の digest で固定する](0158-pin-the-sandbox-base-by-index-digest.md) | Accepted（未実装） |
 
 0041 は欠番である。main に、この番号の ADR のファイルは作られていない。マージされていない提案（Signal の受信プラグイン）がこの番号を使っているので、新しい ADR には使わない。
