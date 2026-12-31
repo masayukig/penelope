@@ -312,8 +312,10 @@ export class House {
   private readonly stopped = new Map<string, number>();
   private readonly residence: Residence;
   private readonly moves: Moves;
+  private readonly log: (line: string) => void;
 
-  constructor(config: HouseConfig, now: number) {
+  constructor(config: HouseConfig, now: number, log: (line: string) => void = console.error) {
+    this.log = log;
     this.name = config.name;
     this.allowedResidents = config.allowedResidents;
     this.rooms = new Map(config.rooms.map((room) => [room.id, room]));
@@ -1525,7 +1527,16 @@ export class House {
       this.db.exec("COMMIT");
       return value;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try {
+        if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      } catch (rollbackError) {
+        try {
+          const detail = rollbackError instanceof Error ? `${rollbackError.name}: ${rollbackError.message}` : typeof rollbackError;
+          this.log(`house: rollback failed: ${detail.replace(/[\r\n]+/g, " ")}`);
+        } catch {
+          // A failed diagnostic must not hide the original error either.
+        }
+      }
       throw error;
     }
   }
