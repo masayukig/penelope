@@ -36,7 +36,7 @@ function databaseFile(t: TestContext): string {
   return join(dir, "house.sqlite");
 }
 
-async function open(t: TestContext, database = ":memory:", people = [{ login: "Lee", name: "Lee at home" }, { login: "sam", name: "Sam" }], { otherOwner, livingCapacity, allowedResidents, stockLimit, relay, ...agentSettings }: { relay?: typeof fetch; owner_login?: string; personal_url?: string; otherOwner?: string; livingCapacity?: number; allowedResidents?: string[]; stockLimit?: number } = {}, publicUrl = origin,
+async function open(t: TestContext, database = ":memory:", people = [{ login: "Lee", name: "Lee at home" }, { login: "sam", name: "Sam" }], { otherOwner, livingCapacity, allowedResidents, stockLimit, relay, ...agentSettings }: { relay?: typeof fetch; owner_login?: string; initial_resident?: boolean; personal_url?: string; otherOwner?: string; livingCapacity?: number; allowedResidents?: string[]; stockLimit?: number } = {}, publicUrl = origin,
   push?: { config: unknown; send: (request: ApnsRequest) => Promise<ApnsResponse> }) {
   let now = Date.parse("2026-11-27T10:00:00Z");
   const config = parseConfig({
@@ -3287,6 +3287,52 @@ test("only the owner can change residence or pause, and a cookie needs the house
   }
 });
 
+test("an agent cannot return through either the old endpoint or the owner's endpoint", async (t) => {
+  const house = await open(t, undefined, undefined, owned);
+  await conversationSync(house);
+  assert.equal((await house.agent("/residence", "PUT")).status, 404);
+  assert.equal((await house.agent("/residence", "DELETE")).status, 204);
+  const old = await house.agent("/residence", "PUT");
+  assert.deepEqual([old.status, await old.json()], [404, { error: "not found" }]);
+  assert.equal((await house.request(residencePath, { "x-test-agent": "fern", origin }, "PUT")).status, 401);
+  const sam = await house.signIn("sam");
+  assert.equal((await house.request(residencePath, { cookie: sam.cookie, origin }, "PUT")).status, 404);
+  const outside = await conversationSync(house);
+  assert.equal(outside.house.resident, false);
+  assert.deepEqual(outside.deliveries, []);
+});
+
+test("an agent starting outside is absent from the first floor but can DM the owner", async (t) => {
+  const house = await open(t, undefined, undefined, { ...owned, initial_resident: false });
+  const lee = await house.signIn();
+  const { ready } = await lee.stream();
+  const floor = await (await house.signIn("sam")).view();
+  assert.ok(!floor.away.some(({ id }) => id === "fern"));
+  assert.deepEqual(floor.direct, []);
+  assert.equal(ready.house.direct[0]?.agent?.id, "fern");
+  assert.equal(ready.house.direct[0]?.send, "deployment-unsupported");
+  const first = await conversationSync(house);
+  assert.equal(first.house.resident, false);
+  assert.deepEqual(first.deliveries, []);
+  assert.equal((await lee.call(`${directPath}/say`, "POST", ready.connection, { text: "Hello" })).status, 200);
+  assert.deepEqual(rowsOf(await conversationSync(house), "conversation")[0]?.answer_via, { tool: "dm" });
+  assert.equal((await house.agent("/dm", "POST", { text: "Hi" })).status, 200);
+});
+
+test("a return by the owner survives restart even when the initial setting still says outside", async (t) => {
+  const database = databaseFile(t);
+  const settings = { ...owned, initial_resident: false };
+  const before = await open(t, database, undefined, settings);
+  const lee = await before.signIn();
+  await conversationSync(before);
+  assert.equal((await before.request(residencePath, { cookie: lee.cookie, origin }, "PUT")).status, 204);
+  await before.close();
+  const after = await open(t, database, undefined, settings);
+  const home = await conversationSync(after);
+  assert.ok(home.house.away.some(({ id }) => id === "fern"));
+  assert.equal(rowsOf(home, "residence")[0]?.event.resident, true);
+});
+
 test("moving out removes a room member from both floors but keeps their identity in the owner's DMs", { timeout: 5000 }, async (t) => {
   const house = await open(t, undefined, undefined, { ...owned, otherOwner: "sam" });
   const lee = await house.signIn();
@@ -3362,11 +3408,11 @@ test("room deliveries and reactions, location and status from before and during 
   const moved = { ...fix, place: "Pier", measured_at: "2026-11-27T10:00:01Z" };
   assert.deepEqual(await (await phone.call(locationPath, "PUT", undefined, moved)).json(), { kind: "stored" });
   assert.deepEqual((await conversationSync(house)).deliveries, []);
-  assert.equal((await house.agent("/residence", "PUT")).status, 204);
+  assert.equal((await phone.call(residencePath, "PUT")).status, 204);
   const home = await conversationSync(house);
   assert.equal(home.house.resident, true);
   assert.ok(home.house.away.some(({ id }) => id === "fern"));
-  assert.deepEqual(home.deliveries, []);
+  assert.deepEqual(home.deliveries.map(({ kind }) => kind), ["residence"]);
 });
 
 test("a former resident can still exchange DMs, but cannot speak to the house", async (t) => {
@@ -3393,7 +3439,7 @@ test("a pause requires a fresh status from a nonresident outside the night stage
   await conversationSync(house, { ...awake, sleep: { state: "falling_asleep", wake_at } });
   assert.deepEqual(await pause(), { error: "agent-falling-asleep" });
   house.advance(15_000);
-  assert.deepEqual(await (await house.agent("/residence", "PUT")).json(), { error: "pause-status-unavailable" });
+  assert.deepEqual(await (await phone.call(residencePath, "PUT")).json(), { error: "pause-status-unavailable" });
   assert.deepEqual(await (await phone.call(pausePath, "DELETE")).json(), { error: "pause-status-unavailable" });
 });
 
@@ -3435,7 +3481,7 @@ for (const method of ["PUT", "DELETE"]) {
     if (method === "PUT") {
       house.advance(25_000);
       await conversationSync(house);
-      assert.equal((await house.agent("/residence", "PUT")).status, 204);
+      assert.equal((await phone.call(residencePath, "PUT")).status, 204);
     }
   });
 }
@@ -3456,9 +3502,10 @@ test("a resume cancels a pending pause but neither it nor restart shortens the m
   after.advance(34_999);
   const result = await conversationSync(after);
   assert.equal(result.house.resident, false);
-  assert.deepEqual(await (await after.agent("/residence", "PUT")).json(), { error: "agent-paused" });
+  const lee = await after.signIn();
+  assert.deepEqual(await (await after.request(residencePath, { cookie: lee.cookie, origin }, "PUT")).json(), { error: "agent-paused" });
   after.advance(1);
-  assert.equal((await after.agent("/residence", "PUT")).status, 204);
+  assert.equal((await after.request(residencePath, { cookie: lee.cookie, origin }, "PUT")).status, 204);
 });
 
 test("a paused sync evicts a room member before responding and the pause still blocks DMs after restart", { timeout: 5_000 }, async (t) => {
@@ -3490,7 +3537,8 @@ test("a paused sync evicts a room member before responding and the pause still b
 test("a fresh paused status blocks a return even without an owner pause request", async (t) => {
   const house = await open(t, undefined, undefined, owned);
   await conversationSync(house, { ...awake, paused: true });
-  const result = await house.agent("/residence", "PUT");
+  const lee = await house.signIn();
+  const result = await house.request(residencePath, { cookie: lee.cookie, origin }, "PUT");
   assert.deepEqual([result.status, await result.json()], [409, { error: "agent-paused" }]);
 });
 
@@ -5240,6 +5288,7 @@ function removeResidenceSchema(db: DatabaseSync) {
   removeWidgetSchema(db);
   db.exec(`
     DROP TABLE move_pending;
+    DROP TABLE agent_residence_initialized;
     DROP TABLE agent_departures;
     DROP TABLE pause_holds;
     DROP TABLE residence_pending;
