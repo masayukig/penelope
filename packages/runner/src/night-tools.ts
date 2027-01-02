@@ -13,10 +13,18 @@ import { Type } from "typebox";
 
 import type { Config } from "./config.ts";
 import type { MemoryMoves } from "./memory-moves.ts";
+import { isReviewPath } from "./memory-review.ts";
 import { isRecent } from "./night-memory.ts";
 import { textLines, textPage } from "./night-text.ts";
 
 type NightPaths = Pick<Config, "memoryDir" | "sourcesDir" | "sessionDir" | "subAgentDir">;
+type NightFiles = {
+  config: NightPaths;
+  transcripts: string[] | undefined;
+  moves: MemoryMoves | undefined;
+  cleanup: { date: string; lastBodyReads: Map<string, string> } | undefined;
+};
+
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
 const inside = (root: string, path: string): boolean => {
@@ -25,8 +33,10 @@ const inside = (root: string, path: string): boolean => {
 };
 
 /** File tools only: memory is writable; source files and selected transcripts are read-only. */
-export function nightTools(config: NightPaths, transcripts?: string[], moves?: MemoryMoves): ToolDefinition[] {
-  return fileTools(config.memoryDir, { config, transcripts, moves });
+export function nightTools(
+  config: NightPaths, transcripts?: string[], moves?: MemoryMoves, cleanup?: NightFiles["cleanup"],
+): ToolDefinition[] {
+  return fileTools(config.memoryDir, { config, transcripts, moves, cleanup });
 }
 
 /** The evaluation can read only its private snapshot of memory. */
@@ -34,13 +44,9 @@ export function memoryReadTools(memoryDir: string, onRead: (path: string) => voi
   return fileTools(memoryDir, undefined, onRead);
 }
 
-function fileTools(
-  memoryDir: string,
-  night?: { config: NightPaths; transcripts: string[] | undefined; moves: MemoryMoves | undefined },
-  onRead?: (path: string) => void,
-): ToolDefinition[] {
+function fileTools(memoryDir: string, night?: NightFiles, onRead?: (path: string) => void): ToolDefinition[] {
   const memory = resolve(memoryDir);
-  const { config, transcripts } = night ?? {};
+  const { config, transcripts, cleanup } = night ?? {};
   const hidden = (path: string) => night && isRecent(relative(memory, path));
   const sources = config && resolve(config.sourcesDir);
   const sessionRoots = config ? [resolve(config.sessionDir), resolve(config.subAgentDir)] : [];
@@ -160,7 +166,12 @@ function fileTools(
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum lines per page (default: 100)." })),
       }),
       async execute(_id, { path, offset = 1, column = 1, limit = 100 }, signal) {
-        return text(await textPage(lines(path, signal), offset, column, limit));
+        const page = await textPage(lines(path, signal), offset, column, limit);
+        if (page && cleanup) {
+          const current = relative(memory, resolve(memory, path));
+          if (isReviewPath(current)) cleanup.lastBodyReads.set(current, cleanup.date);
+        }
+        return text(page);
       },
     }),
     find,
@@ -223,7 +234,15 @@ function fileTools(
         if (existing) throw new Error("The destination already exists.");
         await mkdir(await checked(resolve(target, ".."), "dir", true), { recursive: true });
         await rename(source, target);
-        night.moves?.move(relative(memory, source), relative(memory, target));
+        const oldPath = relative(memory, source);
+        const newPath = relative(memory, target);
+        night.moves?.move(oldPath, newPath);
+        if (cleanup) {
+          const date = cleanup.lastBodyReads.get(oldPath);
+          cleanup.lastBodyReads.delete(oldPath);
+          if (date === undefined) cleanup.lastBodyReads.delete(newPath);
+          else cleanup.lastBodyReads.set(newPath, date);
+        }
         return { content: [{ type: "text", text: "Moved." }], details: undefined };
       },
     }),
@@ -233,7 +252,9 @@ function fileTools(
       async execute(_id, { path }) {
         const target = await checked(path, "file", true);
         await unlink(target);
-        night.moves?.remove(relative(memory, target));
+        const removed = relative(memory, target);
+        night.moves?.remove(removed);
+        cleanup?.lastBodyReads.delete(removed);
         return { content: [{ type: "text", text: "Removed." }], details: undefined };
       },
     }),
